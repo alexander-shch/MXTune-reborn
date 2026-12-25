@@ -1,18 +1,46 @@
 # Troubleshooting
 
-## Plugin fails to load or shows as "incompatible"
+## Plugin fails to load
 
-**DAW cache** — Most DAWs (Logic, Reaper, Ableton) cache failed plugin scans. After installing or updating MXTune, use **"Clear Cache and Rescan"** in your DAW's plugin preferences.
+Rescan the plugin in your DAW and clear its failed-scan cache if the host offers
+that option. Check that the plugin format matches the host and that the entire
+bundle was installed.
 
-**macOS — "Developer cannot be verified"** — Go to **System Settings > Privacy & Security** and click **"Allow Anyway"** next to the MXTune entry.
+On macOS, inspect the Audio Unit with
 
-**macOS — signature or dependency errors** — Run the Audio Unit validator in a terminal:
-```bash
-auval -v aufx MXTn Manu
+```sh
+auval -v aufx MxTu MxTn
+codesign --verify --deep --strict "/Library/Audio/Plug-Ins/Components/MXTune.component"
 ```
-This reports any code signature or missing dependency issues.
 
-**Linux — missing libraries** — The Linux build is dynamically linked. Ensure the required runtime libraries are installed:
-```bash
-sudo apt install libfftw3-3 libsoundtouch1 libaubio5 librubberband2
-```
+If Gatekeeper blocks a trusted installation, review the entry in System
+Settings > Privacy & Security. Release bundles use ad-hoc signing.
+
+On Linux, inspect missing libraries with `ldd` on the binary inside the
+`.vst3/Contents/x86_64-linux/` directory. Install the matching runtime
+packages for FFTW, Aubio, SoundTouch, Rubber Band, and libsamplerate using
+your distribution's package manager.
+
+On Windows, verify the host and plugin are both 64-bit. Local builds linked
+against dynamic vcpkg libraries require the matching runtime DLLs to be
+available to the host. See [Building](BUILDING.md).
+
+## No pitch contour
+
+Enable Track and play the audio, or use Import audio. Check detector frequency
+range, gate, and confidence threshold in Settings. Breathy, noisy, or polyphonic
+signals may not produce a reliable fundamental.
+
+## Imported clip is misaligned
+
+Import audio uses the playhead position at file selection. Align the DAW audio
+with that position before editing. Import replaces pitch data in the selected
+range and disables Track so live detection does not overwrite the imported data.
+The current editor accepts mono or stereo files at 8–192 kHz within the
+10-minute timeline.
+
+## ARA selection is unavailable
+
+Standard release builds have ARA disabled. Experimental builds require an ARA
+capable host and a supported selected region. See
+[ARA validation](ARA_VALIDATION.md) for known limitations.

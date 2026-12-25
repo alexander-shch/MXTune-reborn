@@ -364,7 +364,7 @@ void manual_tune::clear_auto_note()
 }
 
 
-void manual_tune::snap_key(const std::int32_t notes[12], float time_min_len, float time_max_interval, float attack, float release, float amount)
+void manual_tune::snap_key(const std::int32_t notes[12], float time_min_len, float time_max_interval, float attack, float release, float amount, const std::vector<double>* transients)
 {
     _save_history();
     for (std::uint32_t i = 0; i < _max_len; ++i)
@@ -394,8 +394,18 @@ void manual_tune::snap_key(const std::int32_t notes[12], float time_min_len, flo
         active = false;
     };
 
+    std::size_t next_transient = 0;
     for (std::uint32_t i = 0; i < _len; ++i)
     {
+        if (transients)
+        {
+            while (next_transient < transients->size() && (*transients)[next_transient] <= _idx2time(i))
+            {
+                if (active && _idx2time(i) - _idx2time(begin) > time_min_len)
+                    finish();
+                ++next_transient;
+            }
+        }
         const auto& node = _inpitch[i];
         if (node.conf < _conf_thresh || !std::isfinite(node.pitch))
         {

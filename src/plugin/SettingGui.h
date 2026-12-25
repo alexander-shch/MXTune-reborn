@@ -22,6 +22,7 @@
 //[Headers]     -- You can add your own extra header files here --
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
+#include "MXTuneTheme.h"
 //[/Headers]
 
 
@@ -59,6 +60,11 @@ public:
 private:
     //[UserVariables]   -- You can add your own custom variables in this section.
     MXTuneAudioProcessor& _proc;
+    mxtune_ui::LookAndFeel _theme;
+    juce::GroupComponent motionGroup {"motion", "Pitch motion"};
+    juce::Label driftLabel {"drift", "Drift correction"};
+    juce::Label vibratoLabel {"vibrato", "Vibrato preservation"};
+    juce::Slider driftSlider, vibratoSlider;
     //[/UserVariables]
 
     //==============================================================================

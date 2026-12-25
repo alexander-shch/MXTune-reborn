@@ -23,6 +23,7 @@
 #include <memory>
 #include <map>
 #include <list>
+#include <vector>
 #include <algorithm>
 #include <math.h>
 #include <float.h>
@@ -121,7 +122,7 @@ public:
     void clear_note();
     void clear_auto_note();
     
-    void snap_key(const std::int32_t notes[12], float time_min_len, float time_max_interval, float attack, float release, float amount);
+    void snap_key(const std::int32_t notes[12], float time_min_len, float time_max_interval, float attack, float release, float amount, const std::vector<double>* transients = nullptr);
     void snap_to_inpitch();
     
     void enable_history();

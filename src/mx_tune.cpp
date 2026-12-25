@@ -146,6 +146,8 @@ void mx_tune::set_sample_rate(std::uint32_t sample_rate)
     if (_sample_rate != sample_rate)
     {
         _sample_rate = sample_rate;
+        _scan_next_time = -1.0;
+        _scan_transients.clear();
         _set_detector(_detector_type);
         _set_shifter(_shifter_type);
     }
@@ -246,6 +248,8 @@ void mx_tune::clear_note()
 void mx_tune::clear_pitch()
 {
     _m_tune.clear_inpitch();
+    _scan_transients.clear();
+    _scan_next_time = -1.0;
     _m_tune.clear_outpitch();
 }
 
@@ -272,7 +276,8 @@ void mx_tune::redo()
     
 void mx_tune::snap_key(float time_min_len, float time_max_interval, float attack, float release, float amount)
 {
-    _m_tune.snap_key(_notes, time_min_len, time_max_interval, attack, release, amount);
+    _m_tune.snap_key(_notes, time_min_len, time_max_interval, attack, release, amount,
+                     _scan_transients.empty() ? nullptr : &_scan_transients);
 }
 
 void mx_tune::snap_to_inpitch()
@@ -304,6 +309,68 @@ std::list<std::pair<manual_tune::pitch_node, float> > mx_tune::get_outpitch(floa
 }
 
 
+bool mx_tune::_detect_pitch(float sample, float time_end, float& pitch, float& confidence)
+{
+    if (!_detector->get_pitch(std::isfinite(sample) ? sample : 0.0f, pitch, confidence))
+        return false;
+
+    const bool valid = std::isfinite(pitch) && std::isfinite(confidence)
+        && pitch >= -48.0f && pitch <= 39.0f;
+    if (_track && valid && std::isfinite(time_end) && time_end >= 0.0f)
+    {
+        manual_tune::pitch_node node;
+        node.pitch = pitch;
+        node.conf = confidence;
+        _m_tune.set_inpitch(time_end - _detector->get_time(), time_end, node);
+    }
+    return true;
+}
+
+void mx_tune::set_scan_transients(const std::vector<double>& times)
+{
+    _scan_transients.clear();
+    for (double time : times)
+        if (std::isfinite(time) && time >= 0.0 && time < 600.0)
+            _scan_transients.push_back(time);
+    std::sort(_scan_transients.begin(), _scan_transients.end());
+    _scan_transients.erase(std::unique(_scan_transients.begin(), _scan_transients.end()), _scan_transients.end());
+    _scan_next_time = -1.0;
+}
+
+void mx_tune::scan(const float* in, std::int32_t n, float timestamp)
+{
+    if (!in || n <= 0 || _sample_rate == 0 || !std::isfinite(timestamp) || timestamp < 0.0f)
+        return;
+
+    // Float timestamps lose sample precision on longer recordings.
+    if (_track && std::abs(_scan_next_time - timestamp) > std::max(0.0001, 2.0 / _sample_rate))
+    {
+        _scan_transient_detector.reset(_sample_rate, timestamp);
+        if (_scan_next_time < 0.0 || timestamp < _scan_next_time)
+            _scan_transients.clear();
+    }
+    for (std::int32_t i = 0; i < n; ++i)
+    {
+        if (_track)
+        {
+            double onset;
+            if (_scan_transient_detector.push(in[i], onset) && onset < 600.0)
+                _scan_transients.push_back(onset);
+        }
+        float pitch, confidence;
+        if (_detect_pitch(in[i], timestamp + static_cast<float>(i) / _sample_rate,
+                          pitch, confidence)
+            && std::isfinite(pitch) && pitch >= -48.0f && pitch <= 39.0f
+            && std::isfinite(confidence) && confidence > 0.0f
+            && confidence >= _conf_shift_thresh)
+        {
+            _inpitch = pitch;
+            _conf = confidence;
+        }
+    }
+    if (_track) _scan_next_time = timestamp + static_cast<double>(n) / _sample_rate;
+}
+
 void mx_tune::run(float* in, float* out, std::int32_t n, float timestamp)
 {
     run_stereo(in, out, nullptr, nullptr, n, timestamp);
@@ -329,44 +396,45 @@ void mx_tune::run_stereo(float* in, float* out, float* right_in, float* right_ou
     {
         float inpitch;
         float conf;
-        
-        if (_detector->get_pitch(use_right ? right_in[i] : in[i], inpitch, conf))
+        if (_samples_since_pitch < _sample_rate)
+            ++_samples_since_pitch;
+
+        if (_detect_pitch(use_right ? right_in[i] : in[i],
+                          timestamp + static_cast<float>(i) / _sample_rate, inpitch, conf))
         {
+            const float elapsed = _sample_rate > 0
+                ? static_cast<float>(_samples_since_pitch) / _sample_rate : 0.0f;
+            _samples_since_pitch = 0;
             float time_end = timestamp + (float)i / (float)_sample_rate;
             float time_begin = time_end - _detector->get_time();
-            float outpitch = inpitch;
-            if (_track)
-            {
-                manual_tune::pitch_node node;
-                node.conf = conf;
-                node.pitch = inpitch;
-                _m_tune.set_inpitch(time_begin, time_end, node);
-                
-                //node.pitch = _tune.tune(inpitch);
-                //_m_tune.set_outpitch(time_begin, time_end, node);
-            }
-            
-            if (conf >= _conf_shift_thresh)
+            const bool valid = std::isfinite(inpitch) && std::isfinite(conf)
+                && inpitch >= -48.0f && inpitch <= 39.0f;
+            const bool voiced = valid && conf > 0.0f && conf >= _conf_shift_thresh;
+            float correction = 0.0f;
+
+            if (voiced)
             {
                 _inpitch = inpitch;
                 _conf = conf;
-            
+                float outpitch = inpitch;
                 if (_auto_tune)
-                {
-                    outpitch = _tune.tune(inpitch);
-                }
-                
-                manual_tune::pitch_node node = _m_tune.get_outpitch(time_begin);
-                if (node.conf >= _conf_shift_thresh)
-                {
+                    outpitch += _pitch_motion.correction(inpitch, elapsed, _tune,
+                        _drift_correction.load(std::memory_order_relaxed),
+                        _vibrato_preservation.load(std::memory_order_relaxed));
+                const auto node = _m_tune.get_outpitch(time_begin);
+                if (std::isfinite(node.pitch) && node.conf >= _conf_shift_thresh)
                     outpitch = node.pitch;
-                }
+                correction = outpitch - inpitch;
             }
-            
-            _shifter->update_shifter_variables(inpitch, outpitch);
-            _shifter_right->update_shifter_variables(inpitch, outpitch);
+
+            if (!voiced) _pitch_motion.unvoiced(elapsed);
+            const float applied = _voiced_correction.update(correction, voiced, elapsed);
+            // Detectors may return stale pitches for unvoiced frames.
+            const float reference = voiced ? inpitch : get_inpitch();
+            _shifter->update_shifter_variables(reference, reference + applied);
+            _shifter_right->update_shifter_variables(reference, reference + applied);
         }
-        
+
         out[i] = _delay.process(_shifter->shifter(in[i]));
         if (right_in && right_out)
             right_out[i] = _delay_right.process(_shifter_right->shifter(right_in[i]));
@@ -496,6 +564,13 @@ std::list<mx_tune::midi_msg_node> mx_tune::output_midi_from_note(std::int32_t n,
     
 void mx_tune::_set_detector(std::uint32_t detector_type)
 {
+    if (detector_type > DETECTOR_TYPE_YIN)
+        return;
+    _voiced_correction.reset();
+    _pitch_motion.reset();
+    _samples_since_pitch = 0;
+    _inpitch = 0.0f;
+    _conf = 0.0f;
     if (detector_type == DETECTOR_TYPE_TALENT)
     {
         _detector.reset(new pitch_detector_talent(_sample_rate));

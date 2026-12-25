@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "auto_tune.h"
+#include <cmath>
 
 // All 12 semitones in scale, none flagged for snapping (value 0 = in scale but no snap)
 static int no_snap[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -114,4 +115,51 @@ TEST_CASE("auto_tune amount=1 pulls note toward nearest scale note", "[auto_tune
     float result = at.tune(0.1f);
     REQUIRE(result >= 0.0f);       // not below C
     REQUIRE(result < 0.1f);        // pulled toward C, not left at input
+}
+
+TEST_CASE("Chromatic and major scales repeat across octaves", "[auto_tune][regression]")
+{
+    int chromatic[12], major[12];
+    for (int root = 0; root < 12; ++root)
+    {
+        for (int i = 0; i < 12; ++i)
+        {
+            chromatic[i] = 1;
+            const int degree = (i - root + 12) % 12;
+            major[i] = (degree == 0 || degree == 2 || degree == 4 || degree == 5 ||
+                        degree == 7 || degree == 9 || degree == 11) ? 1 : -1;
+        }
+        auto_tune tune;
+        tune.set_smooth(0.0f);
+        tune.set_amount(1.0f);
+        for (auto* scale : {chromatic, major})
+        {
+            tune.set_note(scale);
+            for (int pitch = -24; pitch <= 9; ++pitch)
+            {
+                CAPTURE(root, pitch);
+                const float result = tune.tune(pitch + 0.13f);
+                const float octave = tune.tune(pitch + 12.13f);
+                REQUIRE(std::isfinite(result));
+                REQUIRE(octave == Catch::Approx(result + 12.0f).margin(0.002f));
+                const int nearest = static_cast<int>(std::round(result));
+                REQUIRE(result == Catch::Approx(static_cast<float>(nearest)).margin(0.01f));
+                REQUIRE(scale[(nearest % 12 + 12) % 12] > 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("Zero correction amount preserves fractional pitches across octaves", "[auto_tune][regression]")
+{
+    int scale[12] = {1, -1, 1, -1, 1, 1, -1, 1, -1, 1, -1, 1};
+    auto_tune tune;
+    tune.set_note(scale);
+    tune.set_amount(0.0f);
+    for (int i = -30; i <= 23; ++i)
+    {
+        const float input = i + 0.37f;
+        CAPTURE(input);
+        REQUIRE(tune.tune(input) == Catch::Approx(input).margin(0.001f));
+    }
 }

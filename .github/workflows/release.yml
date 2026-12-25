@@ -36,8 +36,30 @@ jobs:
         with:
           cmake-version: '4.x'
 
+      - name: Identify Catch2 version
+        id: catch-version
+        shell: bash
+        run: |
+          version=$(sed -nE 's/^[[:space:]]*GIT_TAG[[:space:]]+(v[0-9]+\.[0-9]+\.[0-9]+).*/\1/p' tests/CMakeLists.txt)
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Catch2 source
+        id: cache-catch2
+        uses: actions/cache@v4
+        with:
+          path: third_party/Catch2
+          key: catch2-${{ steps.catch-version.outputs.version }}
+
+      - name: Download Catch2
+        if: steps.cache-catch2.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p third_party/Catch2
+          curl --retry 3 -fsSL "https://github.com/catchorg/Catch2/archive/refs/tags/${{ steps.catch-version.outputs.version }}.tar.gz" | tar -xz --strip-components=1 -C third_party/Catch2
+
       - name: Configure tests
-        run: cmake -B build-tests tests/ -Wno-dev
+        run: cmake -B build-tests tests/ "-DFETCHCONTENT_SOURCE_DIR_CATCH2=${{ github.workspace }}/third_party/Catch2" -Wno-dev
 
       - name: Build tests
         run: cmake --build build-tests --parallel
@@ -53,6 +75,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      source_ref: ${{ steps.resolve.outputs.source_ref }}
 
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +92,12 @@ jobs:
           else
             VERSION=$(cat VERSION | tr -d '[:space:]')
           fi
+          if git rev-parse --verify "refs/tags/v${VERSION}^{commit}" >/dev/null 2>&1; then
+            SOURCE_REF="refs/tags/v${VERSION}"
+          else
+            SOURCE_REF="$GITHUB_SHA"
+          fi
+          echo "source_ref=${SOURCE_REF}" >> $GITHUB_OUTPUT
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
           echo "Resolved version: ${VERSION}"
 
@@ -82,18 +111,6 @@ jobs:
         with:
           name: release-notes
           path: LATEST_RELEASE_NOTES.md
-
-      - name: Commit updated CHANGELOG back to master
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git fetch origin master
-          git checkout master
-          git pull origin master
-          git add CHANGELOG.md
-          git diff --staged --quiet && echo "No changelog changes to commit" && exit 0
-          git commit -m "docs: update changelog for v${{ steps.resolve.outputs.version }} [skip ci]"
-          git push origin master
 
   # ---------------------------------------------------------------------------
   # Build on all three platforms
@@ -118,59 +135,137 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_ref }}
 
       - name: Install CMake 4
         uses: jwlawson/actions-setup-cmake@v2
         with:
           cmake-version: '4.x'
 
+      - name: Identify Catch2 version
+        id: catch-version
+        shell: bash
+        run: |
+          version=$(sed -nE 's/^[[:space:]]*GIT_TAG[[:space:]]+(v[0-9]+\.[0-9]+\.[0-9]+).*/\1/p' tests/CMakeLists.txt)
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Catch2 source
+        id: cache-catch2
+        uses: actions/cache@v4
+        with:
+          path: third_party/Catch2
+          key: catch2-${{ steps.catch-version.outputs.version }}
+
+      - name: Download Catch2
+        if: steps.cache-catch2.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p third_party/Catch2
+          curl --retry 3 -fsSL "https://github.com/catchorg/Catch2/archive/refs/tags/${{ steps.catch-version.outputs.version }}.tar.gz" | tar -xz --strip-components=1 -C third_party/Catch2
+
       - name: Install dependencies (Linux)
         if: matrix.name == 'linux'
-        uses: awalsh128/cache-apt-pkgs-action@latest
-        with:
-          packages: >-
-            build-essential pkg-config ninja-build
-            libfftw3-dev libsamplerate0-dev
-            libaubio-dev libsoundtouch-dev librubberband-dev
-            libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxrender-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev
-            libcurl4-openssl-dev libasound2-dev
-            libglu1-mesa-dev mesa-common-dev
-          version: 1.0
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config ninja-build libfftw3-dev libsamplerate0-dev libaubio-dev libsoundtouch-dev librubberband-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxrender-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libcurl4-openssl-dev libasound2-dev libglu1-mesa-dev mesa-common-dev
+
+      - name: Get Homebrew cache period
+        id: brew-period
+        if: matrix.name == 'macos'
+        shell: bash
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Homebrew downloads
         if: matrix.name == 'macos'
         uses: actions/cache@v4
         with:
-          path: ~/Library/Caches/Homebrew
-          key: brew-${{ runner.os }}-fftw-aubio-soundtouch-rubberband
-          restore-keys: brew-${{ runner.os }}-
+          path: ~/Library/Caches/Homebrew/downloads
+          key: brew-${{ runner.os }}-${{ runner.arch }}-${{ steps.brew-period.outputs.week }}
+          restore-keys: brew-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies (macOS)
         if: matrix.name == 'macos'
-        run: brew install pkg-config ninja fftw aubio sound-touch rubberband
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install pkg-config ninja fftw aubio sound-touch rubberband dylibbundler
+
+      - name: Identify vcpkg and toolset
+        id: vcpkg-key
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $revision = git -C "$env:VCPKG_INSTALLATION_ROOT" rev-parse HEAD 2>$null
+          if ($LASTEXITCODE -ne 0) { $revision = (Get-FileHash "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe").Hash }
+          $toolset = $env:VCToolsVersion.TrimEnd('\', '/')
+          if (-not $toolset) { throw 'MSVC toolset version is unavailable' }
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+          "toolset=$toolset" >> $env:GITHUB_OUTPUT
+          "root=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_OUTPUT
+          $binary = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+          $downloads = Join-Path $env:RUNNER_TEMP 'vcpkg-downloads'
+          New-Item -ItemType Directory -Force $binary, $downloads | Out-Null
+          "VCPKG_DEFAULT_BINARY_CACHE=$binary" >> $env:GITHUB_ENV
+          "VCPKG_DOWNLOADS=$downloads" >> $env:GITHUB_ENV
+          exit 0
 
       - name: Cache vcpkg packages (Windows)
+        id: cache-vcpkg
         if: matrix.name == 'windows'
         uses: actions/cache@v4
         with:
-          path: ${{ env.VCPKG_INSTALLATION_ROOT }}/installed/x64-windows
-          key: vcpkg-x64-windows-fftw3-aubio-soundtouch-rubberband-libsamplerate-v1
+          path: |
+            ${{ steps.vcpkg-key.outputs.root }}/installed/x64-windows
+            ${{ steps.vcpkg-key.outputs.root }}/installed/vcpkg
+          key: vcpkg-installed-${{ runner.os }}-${{ steps.vcpkg-key.outputs.revision }}-${{ steps.vcpkg-key.outputs.toolset }}-v2
+
+      - name: Cache vcpkg binaries and downloads (Windows)
+        id: cache-vcpkg-archives
+        if: matrix.name == 'windows' && steps.cache-vcpkg.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg-binary-cache
+            ${{ runner.temp }}/vcpkg-downloads
+          key: vcpkg-archives-${{ runner.os }}-${{ steps.vcpkg-key.outputs.revision }}-${{ steps.vcpkg-key.outputs.toolset }}-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vcpkg-archives-${{ runner.os }}-${{ steps.vcpkg-key.outputs.revision }}-${{ steps.vcpkg-key.outputs.toolset }}-v2-
+            vcpkg-archives-${{ runner.os }}-
 
       - name: Install dependencies (Windows)
-        if: matrix.name == 'windows'
-        run: vcpkg install fftw3 'aubio[core]' soundtouch rubberband libsamplerate --triplet x64-windows
+        if: matrix.name == 'windows' && steps.cache-vcpkg.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $portfile = "$env:VCPKG_INSTALLATION_ROOT\ports\soundtouch\portfile.cmake"
+          (Get-Content $portfile -Raw) -replace 'SHA512 8bd199c6363104ba6c9af1abbd3c4da3567ccda5fe3a68298917817fc9312ecb0914609afba1abd864307b0a596becf450bc7073eeec17b1de5a7c5086fbc45e', 'SHA512 97e4afcce100f210d89c665dd83f4eaa7b0bec88ba35ba1cf29729e9260d143a5c0f89156646c4dddc83030c5f6b8493c6abc1a82bfba52ed6a87929c8e0fdea' | Set-Content $portfile
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            vcpkg install fftw3 'aubio[core]' soundtouch rubberband libsamplerate --triplet x64-windows
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            if ($attempt -lt 3) { Start-Sleep -Seconds (15 * $attempt) }
+          }
+          exit 1
+
+      - name: Save vcpkg binaries and downloads (Windows)
+        if: always() && matrix.name == 'windows' && steps.cache-vcpkg-archives.outcome == 'success' && steps.cache-vcpkg-archives.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg-binary-cache
+            ${{ runner.temp }}/vcpkg-downloads
+          key: ${{ steps.cache-vcpkg-archives.outputs.cache-primary-key }}
 
       - name: Setup ccache (Linux/macOS)
         if: matrix.name != 'windows'
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: release-ccache-${{ matrix.name }}
+          key: ccache-${{ matrix.name }}
 
       - name: Setup sccache (Windows)
         if: matrix.name == 'windows'
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: release-sccache-windows
+          key: sccache-windows
           variant: sccache
 
       - name: Cache JUCE
@@ -201,14 +296,11 @@ jobs:
           Rename-Item "third_party/JUCE-8.0.12" "JUCE"
           Remove-Item "third_party/juce-src.zip"
 
-      - name: Setup MSVC environment (Windows)
-        if: matrix.name == 'windows'
-        uses: ilammy/msvc-dev-cmd@v1
-
       - name: Configure (Linux)
         if: matrix.name == 'linux'
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMXTUNE_BUILD_TESTS=ON -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF \
+            "-DFETCHCONTENT_SOURCE_DIR_CATCH2=${{ github.workspace }}/third_party/Catch2" \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -Wno-dev
 
@@ -217,7 +309,8 @@ jobs:
         run: |
           HOMEBREW_PREFIX="$(brew --prefix)"
           export PKG_CONFIG_PATH="${HOMEBREW_PREFIX}/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMXTUNE_BUILD_TESTS=ON -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF \
+            "-DFETCHCONTENT_SOURCE_DIR_CATCH2=${{ github.workspace }}/third_party/Catch2" \
             -DCMAKE_PREFIX_PATH="$HOMEBREW_PREFIX" \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -Wno-dev
@@ -225,7 +318,8 @@ jobs:
       - name: Configure (Windows)
         if: matrix.name == 'windows'
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMXTUNE_BUILD_TESTS=ON -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF `
+            "-DFETCHCONTENT_SOURCE_DIR_CATCH2=${{ github.workspace }}/third_party/Catch2" `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows `
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_C_COMPILER_LAUNCHER=sccache `
@@ -233,6 +327,9 @@ jobs:
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Run plugin and DSP regression tests
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
       # -----------------------------------------------------------------------
       # Package — JUCE native CMake produces proper VST3/AU bundles directly
@@ -250,8 +347,21 @@ jobs:
           mkdir -p package
           cp -r "build/MXTune_artefacts/Release/VST3/MXTune.vst3" package/
           cp -r "build/MXTune_artefacts/Release/AU/MXTune.component" package/
-          codesign --force --sign - "package/MXTune.vst3"
-          codesign --force --sign - "package/MXTune.component"
+          for bundle in package/MXTune.vst3 package/MXTune.component; do
+            dylibbundler -b -cd -ns -x "$bundle/Contents/MacOS/MXTune" \
+              -d "$bundle/Contents/Frameworks" -p '@loader_path/../Frameworks/'
+            while IFS= read -r -d '' library; do
+              codesign --force --sign - "$library"
+            done < <(find "$bundle/Contents/Frameworks" -type f -name '*.dylib' -print0)
+            codesign --force --sign - "$bundle"
+            codesign --verify --deep --strict "$bundle"
+            while IFS= read -r -d '' binary; do
+              if otool -L "$binary" | grep -E '/opt/homebrew/|/usr/local/|/Cellar/'; then
+                echo "Unbundled dependency in $binary" >&2
+                exit 1
+              fi
+            done < <(find "$bundle/Contents" -type f \( -name MXTune -o -name '*.dylib' \) -print0)
+          done
           cd package && zip -r "../MXTune-${PLUGIN_VERSION}-macos.zip" "MXTune.vst3" "MXTune.component"
 
       - name: Package (Windows)
@@ -259,7 +369,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path package | Out-Null
-          Copy-Item -Recurse "build/MXTune_artefacts/VST3/MXTune.vst3" "package/"
+          Copy-Item -Recurse "build/MXTune_artefacts/Release/VST3/MXTune.vst3" "package/"
           Compress-Archive -Path "package/MXTune.vst3" `
             -DestinationPath "MXTune-$env:PLUGIN_VERSION-windows.zip" -Force
 
