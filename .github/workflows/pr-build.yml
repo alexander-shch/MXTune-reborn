@@ -236,6 +236,22 @@ jobs:
           Rename-Item "third_party/JUCE-8.0.12" "JUCE"
           Remove-Item "third_party/juce-src.zip"
 
+      - name: Cache ARA SDK (Windows)
+        id: cache-ara
+        if: matrix.name == 'windows'
+        uses: actions/cache@v4
+        with:
+          path: third_party/ARA_SDK
+          key: ara-sdk-2.2.0-v1
+
+      - name: Download ARA SDK (Windows)
+        if: matrix.name == 'windows' && steps.cache-ara.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git clone --branch releases/2.2.0 --depth 1 https://github.com/Celemony/ARA_SDK.git third_party/ARA_SDK
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C third_party/ARA_SDK submodule update --init --depth 1 ARA_API ARA_Library
+
       - name: Configure (Linux)
         if: matrix.name == 'linux'
         run: |
@@ -260,6 +276,7 @@ jobs:
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMXTUNE_BUILD_TESTS=ON -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF `
             "-DFETCHCONTENT_SOURCE_DIR_CATCH2=${{ github.workspace }}/third_party/Catch2" `
+            -DMXTUNE_ENABLE_ARA=ON "-DMXTUNE_ARA_SDK_DIR=${{ github.workspace }}/third_party/ARA_SDK" `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows `
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_C_COMPILER_LAUNCHER=sccache `

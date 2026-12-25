@@ -22,6 +22,8 @@
 //[Headers]     -- You can add your own extra header files here --
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
+#include "MXTuneTheme.h"
+#include "vocal_analysis.h"
 //[/Headers]
 
 
@@ -59,6 +61,7 @@ public:
     float _x_to_time(float x);
 
     void _update_notes();
+    void _update_selection_analysis();
     void _x_move(bool left);
     void _y_move(bool up);
     void _x_zoom(bool in);
@@ -88,8 +91,16 @@ public:
 private:
     //[UserVariables]   -- You can add your own custom variables in this section.
     MXTuneAudioProcessor& _proc;
+    mxtune_ui::LookAndFeel _theme;
+    juce::TextButton _import_button {"Import audio"};
+    std::unique_ptr<juce::FileChooser> _analysis_chooser;
+    juce::ThreadPool _analysis_pool {1};
+    std::shared_ptr<std::atomic<bool>> _analysis_cancel;
+    bool _analysis_pending = false;
+    void _import_audio();
     std::int32_t _notes[12] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
     std::shared_ptr<manual_tune::tune_node> _cur_node;
+    vocal_analysis::vibrato _selection_vibrato;
 
     bool _new_tune = false;
     bool _modify_tune = false;

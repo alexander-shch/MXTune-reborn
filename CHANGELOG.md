@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Add background audio-file analysis, transient-aware snapping, and selected-note vibrato estimates.
+- Add optional drift correction and vibrato preservation controls.
+- Add an experimental, opt-in ARA source scanning and playback integration.
+
+### Changed
+- Refresh the editor theme, pitch grid, and status display.
+- Fade correction toward neutral when pitch confidence falls.
+- Expand DSP, import, state compatibility, and regression tests.
+
 ## [2.0.1] - 2026-12-25
 
 ### Fixed

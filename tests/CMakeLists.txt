@@ -26,6 +26,9 @@ add_executable(mxtune_tests
     test_pitch_shifter_smb.cpp
     test_svf_filter.cpp
     test_smb_regression.cpp
+    test_voiced_correction.cpp
+    test_pitch_motion.cpp
+    test_vocal_analysis.cpp
     ${SRC_DIR}/midi_msg.cpp
     ${SRC_DIR}/delay.cpp
     ${SRC_DIR}/ring_buffer.cpp
@@ -52,6 +55,12 @@ catch_discover_tests(mxtune_tests)
 # Exercise the real processor and state format when the plugin is available.
 if(TARGET MXTune)
     add_executable(mxtune_plugin_tests test_plugin_regression.cpp)
+    if(MXTUNE_ENABLE_ARA)
+        # Plugin wrappers normally compile the ARA SDK implementation. The
+        # processor test executable has no wrapper, so compile it here as well.
+        target_sources(mxtune_plugin_tests PRIVATE
+            "${MXTUNE_JUCE_SOURCE_DIR}/modules/juce_audio_plugin_client/juce_audio_plugin_client_ARA.cpp")
+    endif()
     target_include_directories(mxtune_plugin_tests PRIVATE
         $<TARGET_PROPERTY:MXTune,INCLUDE_DIRECTORIES>
         ${CMAKE_BINARY_DIR}/MXTune_artefacts/JuceLibraryCode

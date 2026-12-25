@@ -11,6 +11,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(MXTUNE_COPY_PLUGIN_AFTER_BUILD "Copy built plugins to the system plugin directory" ON)
 option(MXTUNE_BUILD_TESTS "Build DSP and plugin regression tests" OFF)
+option(MXTUNE_ENABLE_ARA "Build experimental ARA integration" OFF)
+set(MXTUNE_ARA_SDK_DIR "" CACHE PATH "ARA SDK root containing ARA_API and ARA_Library")
+
 
 set(MXTUNE_JUCE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE" CACHE PATH "JUCE source directory")
 add_subdirectory("${MXTUNE_JUCE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/JUCE")
@@ -59,6 +62,15 @@ else()
     set(_MXTUNE_FORMATS VST3)
 endif()
 
+if(MXTUNE_ENABLE_ARA)
+    if(NOT EXISTS "${MXTUNE_ARA_SDK_DIR}/ARA_API/ARAInterface.h"
+       OR NOT EXISTS "${MXTUNE_ARA_SDK_DIR}/ARA_Library/PlugIn/ARAPlug.h"
+       OR NOT EXISTS "${MXTUNE_ARA_SDK_DIR}/ARA_Library/Utilities/ARAChannelArrangement.cpp")
+        message(FATAL_ERROR "MXTUNE_ENABLE_ARA requires the populated JUCE-compatible ARA SDK 2.2.0")
+    endif()
+    juce_set_ara_sdk_path("${MXTUNE_ARA_SDK_DIR}")
+endif()
+
 juce_add_plugin(MXTune
     COMPANY_NAME                "MXTune"
     PLUGIN_MANUFACTURER_CODE    MxTn
@@ -67,6 +79,7 @@ juce_add_plugin(MXTune
     PRODUCT_NAME                "MXTune"
     DESCRIPTION                 "pitch correction"
     VERSION                     "${MXTUNE_VERSION}"
+    IS_ARA_EFFECT               ${MXTUNE_ENABLE_ARA}
     IS_SYNTH                    FALSE
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           TRUE
@@ -80,7 +93,13 @@ juce_add_plugin(MXTune
 
 juce_generate_juce_header(MXTune)
 
+if(MXTUNE_ENABLE_ARA)
+    target_sources(MXTune PRIVATE src/plugin/ARAIntegration.cpp)
+endif()
+
+
 target_sources(MXTune PRIVATE
+    src/plugin/OfflineAnalysis.cpp
     src/plugin/KeyDetectGui.cpp
     src/plugin/PluginGui.cpp
     src/plugin/PluginParameter.cpp
@@ -119,6 +138,7 @@ target_include_directories(MXTune PRIVATE src src/plugin)
 
 target_link_libraries(MXTune
     PRIVATE
+        juce::juce_audio_formats
         juce::juce_audio_basics
         juce::juce_audio_processors
         juce::juce_core

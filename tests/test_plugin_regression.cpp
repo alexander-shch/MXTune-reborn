@@ -215,7 +215,8 @@ TEST_CASE("Host parameter indices and normalized values survive a state round tr
         "Auto Tune Smooth", "Enable AutoTune", "Enable Track", "Key", "Key Type",
         "A", "Bb", "B", "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab",
         "detection algorithm ", "shifter algorithm ", "conf thresh", "snap min length",
-        "snap max interval", "afreq", "detector gate", "detector min freq", "detector max freq"
+        "snap max interval", "afreq", "detector gate", "detector min freq", "detector max freq",
+        "Drift Correction", "Vibrato Preservation"
     };
     static_assert(sizeof(names) / sizeof(*names) == MXTuneAudioProcessor::PARAMETER_ID_NUM);
     MXTuneAudioProcessor original, restored;
@@ -336,4 +337,231 @@ TEST_CASE("Automatic correction moves a detected tone to the selected note", "[p
     const double inputEnergy = inputReal * inputReal + inputImag * inputImag;
     REQUIRE(targetEnergy > 10.0);
     REQUIRE(targetEnergy > 3.0 * inputEnergy);
+}
+
+TEST_CASE("Automatic correction waits for a confident pitch estimate", "[plugin][audio][autotune][voicing]")
+{
+    mx_tune corrected(48000), reference(48000);
+    corrected.set_shifter(mx_tune::SHIFTER_TYPE_SMB);
+    reference.set_shifter(mx_tune::SHIFTER_TYPE_SMB);
+    int scale[12] = {1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+    corrected.set_at_note(scale);
+    corrected.set_at_amount(1.0f);
+    corrected.set_at_smooth(0.0f);
+    corrected.enable_auto_tune(true);
+    reference.enable_auto_tune(false);
+    // An unreachable threshold makes every detector frame unvoiced.
+    corrected.set_conf_shift_thresh(2.0f);
+    reference.set_conf_shift_thresh(2.0f);
+
+    double unvoicedDifference = 0.0, voicedDifference = 0.0;
+    for (int offset = 0; offset < 48000; offset += 256)
+    {
+        if (offset >= 24000 && offset < 24256)
+        {
+            corrected.set_conf_shift_thresh(0.9f);
+            reference.set_conf_shift_thresh(0.9f);
+        }
+        float input[256], a[256], b[256];
+        const int count = std::min(256, 48000 - offset);
+        for (int i = 0; i < count; ++i)
+            input[i] = 0.4f * std::sin(2 * pi * 450 * (offset + i) / 48000);
+        corrected.run(input, a, count, offset / 48000.0f);
+        reference.run(input, b, count, offset / 48000.0f);
+        for (int i = 0; i < count; ++i)
+        {
+            const double delta = a[i] - b[i];
+            if (offset + i < 24000) unvoicedDifference += delta * delta;
+            if (offset + i > 36000) voicedDifference += delta * delta;
+        }
+    }
+    REQUIRE(unvoicedDifference < 0.000001);
+    REQUIRE(voicedDifference > 1.0);
+    REQUIRE(corrected.get_conf() >= 0.9f);
+}
+
+TEST_CASE("Offline scans match live detection without changing source samples", "[plugin][engine][scan]")
+{
+    for (int rate : {44100, 48000, 96000})
+    {
+        CAPTURE(rate);
+        mx_tune scanned(rate), live(rate);
+        scanned.enable_track(true);
+        live.enable_track(true);
+        live.set_shifter(mx_tune::SHIFTER_TYPE_SMB);
+        const int length = rate / 2;
+        std::vector<float> input(length), original(length), output(1024);
+        for (int i = 0; i < length; ++i)
+        {
+            const double frequency = i < rate / 4 ? 220.0 : 261.6256;
+            input[i] = 0.4f * std::sin(2 * pi * frequency * i / rate);
+        }
+        original = input;
+        const int sizes[] = {17, 256, 1024, 63};
+        for (int offset = 0, block = 0; offset < length; ++block)
+        {
+            const int count = std::min(sizes[block % 4], length - offset);
+            scanned.scan(input.data() + offset, count, static_cast<float>(offset) / rate);
+            live.run(input.data() + offset, output.data(), count, static_cast<float>(offset) / rate);
+            offset += count;
+        }
+        REQUIRE(input == original);
+        REQUIRE(scanned.get_conf() > 0.9f);
+        REQUIRE(scanned.get_inpitch() == Catch::Approx(live.get_inpitch()).margin(0.001f));
+        for (int ms = 0; ms < 500; ++ms)
+        {
+            const auto a = scanned.get_manual_tune().get_inpitch(ms / 1000.0f);
+            const auto b = live.get_manual_tune().get_inpitch(ms / 1000.0f);
+            REQUIRE(a.pitch == Catch::Approx(b.pitch).margin(0.001f));
+            REQUIRE(a.conf == Catch::Approx(b.conf).margin(0.001f));
+        }
+    }
+}
+
+TEST_CASE("Offline scan respects tracking and rejects invalid input", "[plugin][engine][scan]")
+{
+    mx_tune engine(48000);
+    std::vector<float> input(24000);
+    for (int i = 0; i < static_cast<int>(input.size()); ++i)
+        input[i] = 0.4f * std::sin(2 * pi * 440 * i / 48000);
+    engine.scan(nullptr, 100, 0.0f);
+    engine.scan(input.data(), -1, 0.0f);
+    engine.scan(input.data(), 100, std::numeric_limits<float>::quiet_NaN());
+    engine.scan(input.data(), static_cast<int>(input.size()), 0.0f);
+    REQUIRE(engine.get_conf() > 0.9f);
+    REQUIRE(engine.get_manual_tune().get_inpitch(0.2f).conf == 0.0f);
+
+    mx_tune sanitized(48000);
+    sanitized.enable_track(true);
+    input[100] = std::numeric_limits<float>::infinity();
+    input[200] = std::numeric_limits<float>::quiet_NaN();
+    sanitized.scan(input.data(), static_cast<int>(input.size()), 0.0f);
+    REQUIRE(std::isfinite(sanitized.get_inpitch()));
+    REQUIRE(sanitized.get_conf() > 0.9f);
+    REQUIRE(sanitized.get_manual_tune().get_inpitch(0.2f).conf > 0.9f);
+}
+
+TEST_CASE("Pitch motion parameters persist and old states reset them", "[plugin][state][pitch-motion]")
+{
+    MXTuneAudioProcessor original, restored;
+    original.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_DRIFT_CORRECTION, 0.7f);
+    original.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_VIBRATO_PRESERVATION, 0.4f);
+    juce::MemoryBlock state;
+    original.getStateInformation(state);
+    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    REQUIRE(restored.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_DRIFT_CORRECTION) == Catch::Approx(0.7f));
+    REQUIRE(restored.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_VIBRATO_PRESERVATION) == Catch::Approx(0.4f));
+    const juce::File fixture(juce::String(MXTUNE_TEST_FIXTURE_DIR) + "/state-v2.0.1.b64");
+    juce::MemoryBlock old;
+    REQUIRE(old.fromBase64Encoding(fixture.loadFileAsString().trim()));
+    restored.setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+    REQUIRE(restored.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_DRIFT_CORRECTION) == 0.0f);
+    REQUIRE(restored.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_VIBRATO_PRESERVATION) == 0.0f);
+}
+
+TEST_CASE("Offline transient markers are independent of scan block size", "[plugin][engine][scan][transient]")
+{
+    constexpr int rate = 48000;
+    std::vector<float> audio(rate, 0.0f);
+    for (int start : {rate / 10, rate / 2, 4 * rate / 5})
+        for (int i = 0; i < rate / 20; ++i)
+            audio[start + i] = 0.4f * std::sin(2 * pi * 440 * i / rate);
+    mx_tune whole(rate), chunks(rate);
+    whole.enable_track(true);
+    chunks.enable_track(true);
+    whole.scan(audio.data(), rate, 0.0f);
+    for (int offset = 0; offset < rate; offset += 257)
+        chunks.scan(audio.data() + offset, std::min(257, rate - offset), static_cast<float>(offset) / rate);
+    const auto& a = whole.get_scan_transients();
+    const auto& b = chunks.get_scan_transients();
+    REQUIRE(a.size() == 3);
+    REQUIRE(b.size() == a.size());
+    for (std::size_t i = 0; i < a.size(); ++i)
+        REQUIRE(b[i] == Catch::Approx(a[i]).margin(0.00001));
+    chunks.clear_pitch();
+    REQUIRE(chunks.get_scan_transients().empty());
+}
+
+TEST_CASE("Audio file analysis imports a whole clip at the playhead", "[plugin][analysis][file]")
+{
+    const auto file = juce::File::createTempFile(".wav");
+    struct DeleteFile { juce::File file; ~DeleteFile() { file.deleteFile(); } } cleanup{file};
+    {
+        juce::FileOutputStream out(file);
+        REQUIRE(out.openedOk());
+        constexpr int rate = 48000, samples = rate;
+        out.write("RIFF", 4); out.writeInt(36 + samples * 4); out.write("WAVEfmt ", 8);
+        out.writeInt(16); out.writeShort(1); out.writeShort(2);
+        out.writeInt(rate); out.writeInt(rate * 4); out.writeShort(4); out.writeShort(16);
+        out.write("data", 4); out.writeInt(samples * 4);
+        for (int i = 0; i < samples; ++i)
+        {
+            out.writeShort(0);
+            const float sample = i >= rate / 10 && i < 9 * rate / 10
+                ? 0.4f * std::sin(2 * pi * 220 * i / rate) : 0.0f;
+            out.writeShort(static_cast<short>(sample * 32767));
+        }
+    }
+    std::atomic<bool> cancelled {false};
+    std::string error;
+    const auto analysis = analyze_audio_file(file, cancelled, error);
+    REQUIRE(error.empty());
+    REQUIRE(analysis.duration == Catch::Approx(1.0f));
+    REQUIRE_FALSE(analysis.contour.empty());
+    REQUIRE_FALSE(analysis.transients.empty());
+    MXTuneAudioProcessor processor;
+    processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_ENABLE_TRACK, 1.0f);
+    REQUIRE(processor.apply_clip_analysis(analysis, 2.0f));
+    REQUIRE(processor.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_ENABLE_TRACK) == 0.0f);
+    REQUIRE(processor.get_manual_tune().get_inpitch(2.5f).pitch == Catch::Approx(-12.0f).margin(0.2f));
+    REQUIRE_FALSE(processor.get_mt_tune()->get_scan_transients().empty());
+    juce::MemoryBlock state;
+    processor.getStateInformation(state);
+    MXTuneAudioProcessor restored;
+    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    REQUIRE(restored.get_manual_tune().get_inpitch(2.5f).pitch == Catch::Approx(-12.0f).margin(0.2f));
+    REQUIRE(restored.get_mt_tune()->get_scan_transients() == processor.get_mt_tune()->get_scan_transients());
+    REQUIRE_FALSE(restored.apply_clip_analysis(analysis, 599.5f));
+    REQUIRE_FALSE(restored.apply_clip_analysis(analysis, -1.0f));
+    cancelled.store(true);
+    REQUIRE(analyze_audio_file(file, cancelled, error).contour.empty());
+    REQUIRE(analyze_audio_file(file.getSiblingFile("missing-mxtune-file.wav"), cancelled, error).contour.empty());
+    REQUIRE_FALSE(error.empty());
+}
+
+TEST_CASE("Invalid imported contours leave existing pitch untouched", "[plugin][analysis][validation]")
+{
+    MXTuneAudioProcessor processor;
+    processor.get_manual_tune().set_inpitch(1.0f, 2.0f, {3.0f, 0.95f});
+    clip_analysis invalid;
+    invalid.duration = 1.0f;
+    invalid.contour = {{0.0f, 0.0f, 0.95f}, {0.5f, 2.0f, 0.9f}, {0.4f, 1.0f, 0.9f}};
+    REQUIRE_FALSE(processor.apply_clip_analysis(invalid, 1.0f));
+    REQUIRE(processor.get_manual_tune().get_inpitch(1.5f).pitch == 3.0f);
+    invalid.contour = {{0.0f, std::numeric_limits<float>::quiet_NaN(), 1.0f}};
+    REQUIRE_FALSE(processor.apply_clip_analysis(invalid, 1.0f));
+}
+
+TEST_CASE("Source analysis slices preserve boundary pitch and relative transients", "[plugin][analysis][ara]")
+{
+    clip_analysis source;
+    source.duration = 4.0f;
+    source.contour = {{0.0f, 1.0f, 0.9f}, {1.0f, 2.0f, 0.8f},
+                      {2.0f, 3.0f, 0.7f}, {3.0f, 4.0f, 0.6f}};
+    source.transients = {0.5, 1.5, 2.5, 3.0};
+    clip_analysis slice;
+    REQUIRE(slice_clip_analysis(source, 1.5, 3.0, slice));
+    REQUIRE(slice.duration == Catch::Approx(1.5f));
+    REQUIRE(slice.contour.size() == 2);
+    REQUIRE(slice.contour[0].time == 0.0f);
+    REQUIRE(slice.contour[0].pitch == 2.0f);
+    REQUIRE(slice.contour[1].time == 0.5f);
+    REQUIRE(slice.contour[1].pitch == 3.0f);
+    REQUIRE(slice.transients == std::vector<double>{0.0, 1.0});
+    REQUIRE_FALSE(slice_clip_analysis(source, -1.0, 1.0, slice));
+    REQUIRE_FALSE(slice_clip_analysis(source, 3.0, 5.0, slice));
+    REQUIRE_FALSE(slice_clip_analysis(source, 1.0, 1.0, slice));
+    REQUIRE_FALSE(slice_clip_analysis(source, 0.0, std::numeric_limits<double>::quiet_NaN(), slice));
+    REQUIRE_FALSE(slice_clip_analysis(source, 0.0, 1.0, source));
+    REQUIRE(slice.duration == 1.5f);
 }

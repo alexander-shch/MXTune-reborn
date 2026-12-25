@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginGui.h"
+#include "ARAIntegration.h"
 #include <list>
 
 
@@ -123,10 +124,16 @@ void MXTuneAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
         _mx_tune->set_sample_rate(_sample_rate);
         _report_latency_samples();
     }
+#if JucePlugin_Enable_ARA
+    prepareToPlayForARA(sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision());
+#endif
 }
 
 void MXTuneAudioProcessor::releaseResources()
 {
+#if JucePlugin_Enable_ARA
+    releaseResourcesForARA();
+#endif
 }
 
 #ifndef JucePlugin_PreferredChannelConfigurations
@@ -169,6 +176,14 @@ void MXTuneAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
         _report_latency_samples();
     }
 
+#if JucePlugin_Enable_ARA
+    if (isBoundToARA())
+    {
+        processBlockForARA(buffer, isRealtime(), getPlayHead());
+        totalNumInputChannels = totalNumOutputChannels;
+    }
+#endif
+
     if (totalNumInputChannels > 0)
     {
         if (auto* play_head = getPlayHead())
@@ -210,6 +225,13 @@ void MXTuneAudioProcessor::processBlockBypassed (AudioBuffer<float>& buffer, Mid
         _is_bypassed = true;
         _report_latency_samples();
     }
+#if JucePlugin_Enable_ARA
+    if (isBoundToARA())
+    {
+        processBlockForARA(buffer, isRealtime(), getPlayHead());
+        return;
+    }
+#endif
     AudioProcessor::processBlockBypassed(buffer, midiMessages);
 }
 
@@ -225,6 +247,52 @@ AudioProcessorEditor* MXTuneAudioProcessor::createEditor()
 }
 
 //==============================================================================
+#if JucePlugin_Enable_ARA
+bool MXTuneAudioProcessor::import_ara_selection()
+{
+    clip_analysis analysis;
+    float start = 0.0f;
+    return get_ara_selection_analysis(getEditorView(), analysis, start) && apply_clip_analysis(analysis, start);
+}
+#endif
+
+bool MXTuneAudioProcessor::apply_clip_analysis(const clip_analysis& analysis, float start)
+{
+    if (!_mx_tune || !std::isfinite(start) || start < 0.0f
+        || !std::isfinite(analysis.duration) || analysis.duration <= 0.0f
+        || start + analysis.duration >= 599.999f || analysis.contour.empty())
+        return false;
+    float previous = -1.0f;
+    for (const auto& frame : analysis.contour)
+    {
+        if (!std::isfinite(frame.time) || !std::isfinite(frame.pitch) || !std::isfinite(frame.confidence)
+            || frame.time < 0 || frame.time <= previous || frame.time >= analysis.duration
+            || frame.pitch < -48 || frame.pitch > 39 || frame.confidence < 0 || frame.confidence > 1)
+            return false;
+        previous = frame.time;
+    }
+
+    const bool wasSuspended = isSuspended();
+    suspendProcessing(true);
+    auto& manual = _mx_tune->get_manual_tune();
+    manual.set_inpitch(start, start + analysis.duration, {});
+    for (std::size_t i = 0; i < analysis.contour.size(); ++i)
+    {
+        const auto& frame = analysis.contour[i];
+        const float end = i + 1 < analysis.contour.size() ? analysis.contour[i + 1].time : analysis.duration;
+        manual.set_inpitch(start + frame.time, start + end, {frame.pitch, frame.confidence});
+    }
+    std::vector<double> transients;
+    for (double t : _mx_tune->get_scan_transients())
+        if (t < start || t >= start + analysis.duration) transients.push_back(t);
+    for (double t : analysis.transients)
+        if (std::isfinite(t) && t >= 0 && t < analysis.duration) transients.push_back(start + t);
+    _mx_tune->set_scan_transients(transients);
+    set_parameter(PARAMETER_ID_ENABLE_TRACK, 0.0f);
+    suspendProcessing(wasSuspended);
+    return true;
+}
+
 void MXTuneAudioProcessor::getStateInformation (MemoryBlock& destData)
 {
     if (_mx_tune == nullptr)
@@ -281,6 +349,15 @@ void MXTuneAudioProcessor::getStateInformation (MemoryBlock& destData)
         root.appendChild(tuneTree, nullptr);
     }
 
+    ValueTree transientsTree("transients");
+    for (double time : _mx_tune->get_scan_transients())
+    {
+        ValueTree point("t");
+        point.setProperty("time", time, nullptr);
+        transientsTree.appendChild(point, nullptr);
+    }
+    root.appendChild(transientsTree, nullptr);
+
     // parameters — one child element per parameter, preserving order
     {
         ValueTree paramsTree("params");
@@ -336,6 +413,9 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
         
         if (!root["inpitch"].isArray() || !root["tune"].isArray())
             return;
+        set_parameter(PARAMETER_ID_DRIFT_CORRECTION, 0.0f);
+        set_parameter(PARAMETER_ID_VIBRATO_PRESERVATION, 0.0f);
+        _mx_tune->set_scan_transients({});
         manual.reset_state();
 
         {
@@ -421,7 +501,7 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
             }
             
             std::int32_t size = paramters.size();
-            for (std::int32_t i = 0; i < size; i++)
+            for (std::int32_t i = 0; i < size && i < PARAMETER_ID_NUM; i++)
             {
                 set_parameter(i, paramters[i]);
             }
@@ -461,6 +541,9 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
             return;
         }
 
+        set_parameter(PARAMETER_ID_DRIFT_CORRECTION, 0.0f);
+        set_parameter(PARAMETER_ID_VIBRATO_PRESERVATION, 0.0f);
+        _mx_tune->set_scan_transients({});
         manual.reset_state();
 
         // inpitch: set_inpitch expects consecutive (last, current) pairs
@@ -505,12 +588,18 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
             _mx_tune->get_manual_tune().add_tune(tuneNode);
         }
 
+        const ValueTree transientsTree = root.getChildWithName("transients");
+        std::vector<double> transients;
+        for (int i = 0; i < transientsTree.getNumChildren(); ++i)
+            transients.push_back(static_cast<double>(transientsTree.getChild(i).getProperty("time", -1.0)));
+        _mx_tune->set_scan_transients(transients);
+
         // parameters
         ValueTree paramsTree = root.getChildWithName("params");
         if (paramsTree.isValid())
         {
             int numParams = paramsTree.getNumChildren();
-            for (int i = 0; i < numParams; i++)
+            for (int i = 0; i < numParams && i < PARAMETER_ID_NUM; i++)
                 set_parameter(i, (float)(double)paramsTree.getChild(i).getProperty("v", 0.0));
         }
 
@@ -626,6 +715,14 @@ void MXTuneAudioProcessor::parameterValueChanged (int parameterIndex, float newV
             _mx_tune->set_detect_freq_range(_det_min_freq, _det_max_freq);
         }
     }
+    else if (parameterIndex == PARAMETER_ID_DRIFT_CORRECTION)
+    {
+        if (_mx_tune) _mx_tune->set_drift_correction(newValue);
+    }
+    else if (parameterIndex == PARAMETER_ID_VIBRATO_PRESERVATION)
+    {
+        if (_mx_tune) _mx_tune->set_vibrato_preservation(newValue);
+    }
     else if (parameterIndex == PARAMETER_ID_DET_MAX_FREQ)
     {
         _det_max_freq = newValue * _parameters[parameterIndex].scale;
@@ -695,6 +792,8 @@ void MXTuneAudioProcessor::_create_mxtune(std::uint32_t sample_rate)
         _mx_tune->set_at_note(_notes);
         _mx_tune->set_at_amount(_at_amount);
         _mx_tune->set_at_smooth(_at_smooth);
+        _mx_tune->set_drift_correction(get_parameter(PARAMETER_ID_DRIFT_CORRECTION));
+        _mx_tune->set_vibrato_preservation(get_parameter(PARAMETER_ID_VIBRATO_PRESERVATION));
         _mx_tune->enable_auto_tune(_is_enable_at);
         _mx_tune->enable_track(_is_enable_track);
         _mx_tune->set_detector(_det_alg);

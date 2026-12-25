@@ -459,3 +459,19 @@ TEST_CASE("constant input respects separate tune regions", "[manual_tune][outpit
     REQUIRE(mt.get_outpitch(0.4f).pitch == Catch::Approx(2.0f).margin(0.001f));
     REQUIRE(mt.get_outpitch(1.1f).pitch == Catch::Approx(5.0f).margin(0.001f));
 }
+
+TEST_CASE("Transient markers split repeated notes during offline snapping", "[manual-tune][transient]")
+{
+    manual_tune tune;
+    tune.set_inpitch(0.0f, 0.8f, {0.0f, 0.95f});
+    int notes[12] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    const std::vector<double> attacks = {0.0, 0.4};
+    tune.snap_key(notes, 0.1f, 0.03f, 0.02f, 0.02f, 0.8f, &attacks);
+    const auto first = tune.get_tune(0.2f);
+    const auto second = tune.get_tune(0.6f);
+    REQUIRE(first != nullptr);
+    REQUIRE(second != nullptr);
+    REQUIRE(first != second);
+    REQUIRE(first->time_end == Catch::Approx(0.4f).margin(0.001f));
+    REQUIRE(second->time_start == Catch::Approx(0.4f).margin(0.001f));
+}

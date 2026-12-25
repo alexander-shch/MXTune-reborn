@@ -1,57 +1,57 @@
-# Developer Notes
+# Developer notes
 
-## Architecture & Dependencies
+## Architecture
 
-MXTune is built on **JUCE 7** (upgrading to JUCE 8 — see [plans/](../plans/README.md)) and **CMake**. It bridges legacy C-based pitch algorithms with modern C++ plugin wrappers.
+- `src/mx_tune.cpp` coordinates pitch detection, correction, stereo shifting,
+  and detection-only scans. Separate engine instances are required for
+  background scans.
+- `src/manual_tune.cpp` stores the pitch contour and editable correction
+  regions, handles snapping, and maintains note undo and redo history.
+- `src/pitch_motion.h` separates slow movement and vibrato for the optional
+  pitch-motion controls. Zero settings preserve instantaneous correction.
+- `src/voiced_correction.h` fades correction on unvoiced detector frames.
+- `src/vocal_analysis.h` contains offline transient and vibrato analysis.
+- `src/plugin/OfflineAnalysis.cpp` reads audio files for the background import
+  workflow. The editor applies validated results at the captured playhead.
+- `src/plugin/PluginProcessor.cpp` implements host parameters, audio processing,
+  MIDI handling, and session serialization.
+- `src/plugin/PluginGui.cpp`, `SettingGui.cpp`, and `MXTuneTheme.h` implement
+  the editor and shared appearance.
+- `src/plugin/ARAIntegration.cpp` is compiled only for the experimental ARA
+  option. See [ARA validation](ARA_VALIDATION.md).
 
-The plugin relies on several high-performance audio libraries:
+The detector and shifter implementations are selected through the processor's
+settings. Aubio supplies YIN detection, and the project also includes a legacy
+detector. Shifters include the legacy engine, SoundTouch, Rubber Band, and SMB.
+FFTW and platform resampling libraries support the DSP dependencies.
 
-| Library | Role |
-|:--------|:-----|
-| **RubberBand** | High-quality time-stretching and pitch-shifting |
-| **SoundTouch** | Alternative pitch-shifting engine |
-| **Aubio** | Real-time pitch detection (YIN/FFT based) |
-| **FFTW3** | Fast Fourier transforms for spectral processing |
-| **libsamplerate** | Audio resampling |
+## State compatibility
 
----
+Keep existing host parameter indices and normalized ranges stable. Append new
+parameters, supply defaults when reading older state, and test against
+`tests/fixtures/state-v2.0.1.b64`. The current state uses a JUCE ValueTree
+stream and still accepts the older JSON format. Transient markers are optional
+in the state and absent from older sessions.
 
-## Platform-Specific Details
+The current manual tune storage uses a millisecond timeline with a ten-minute
+limit. Do not share a scan engine with the live audio thread. File analysis
+runs in a worker and applies results with processing suspended.
 
-### macOS (Self-Contained Bundles)
+## Continuous integration
 
-Standard macOS plugins dynamically linked to Homebrew libraries crash on machines without Homebrew. `build_macos.sh` handles this in three steps:
+The PR workflow builds and tests Linux, macOS, and Windows. The release workflow
+builds platform bundles from the selected tag or commit. Both cache JUCE,
+Catch2, and compiler outputs. macOS caches Homebrew downloads, while Windows
+caches vcpkg packages, binaries, and downloads. Cache visibility depends on the
+GitHub branch and cache eviction can require a cold build.
 
-1. **Framework Bundling** — copies `.dylib` files from `/opt/homebrew/` into the plugin's `Contents/Frameworks/` directory.
-2. **RPath Fixing** — uses `install_name_tool` to rewrite load paths to `@loader_path/../Frameworks/`.
-3. **Deep Signing** — signs internal dylibs individually before performing a deep signature on the outer bundle.
+## Release procedure
 
-### Windows (Static Linking)
+1. Update `VERSION` and the changelog, then run the test suite.
+2. Commit the release changes and create the matching `v<version>` tag.
+3. Push the commit and tag after the branch checks pass.
+4. Monitor the release workflow and inspect the generated archives on each
+   platform. Test installation in a DAW before announcing the release.
 
-Dependencies are statically linked via MinGW/MSYS2 to avoid missing DLL issues on end-user machines. The `CMakeLists.txt` is configured for this automatically when building under MINGW64.
-
-### Linux
-
-Linux builds produce a standard `.so` binary inside a `.vst3` bundle directory structure per the VST3 SDK spec. Runtime dependencies (FFTW3, SoundTouch, etc.) must be installed on the target machine.
-
----
-
-## JUCE & macOS 15 Compatibility
-
-JUCE 7.0.5 has a known issue with `CGWindowListCreateImage` on macOS 15 Sequoia. The CI build and `build_macos.sh` include a Python patcher that automatically guards this call in the JUCE source before compiling.
-
----
-
-## CI / Release
-
-- **PR builds** — run on every pull request: unit tests + compile check on all three platforms. See `.github/workflows/pr-build.yml`.
-- **Releases** — triggered by pushing a `v*` tag (e.g. `v1.2.29`). Builds all platforms, generates changelog from git history since the last tag, and publishes a GitHub Release. See `.github/workflows/release.yml`.
-
-To publish a release:
-```bash
-echo "1.2.29" > VERSION
-git add VERSION
-git commit -m "chore: bump version to 1.2.29"
-git tag v1.2.29
-git push origin master --tags
-```
+ARA is disabled by default and requires separate host validation before a
+release can enable it.
