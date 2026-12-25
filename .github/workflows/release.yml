@@ -202,6 +202,7 @@ jobs:
           if (-not $toolset) { throw 'MSVC toolset version is unavailable' }
           "revision=$revision" >> $env:GITHUB_OUTPUT
           "toolset=$toolset" >> $env:GITHUB_OUTPUT
+          "root=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_OUTPUT
           $binary = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
           $downloads = Join-Path $env:RUNNER_TEMP 'vcpkg-downloads'
           New-Item -ItemType Directory -Force $binary, $downloads | Out-Null
@@ -215,8 +216,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ${{ env.VCPKG_INSTALLATION_ROOT }}/installed/x64-windows
-            ${{ env.VCPKG_INSTALLATION_ROOT }}/installed/vcpkg
+            ${{ steps.vcpkg-key.outputs.root }}/installed/x64-windows
+            ${{ steps.vcpkg-key.outputs.root }}/installed/vcpkg
           key: vcpkg-installed-${{ runner.os }}-${{ steps.vcpkg-key.outputs.revision }}-${{ steps.vcpkg-key.outputs.toolset }}-v2
 
       - name: Cache vcpkg binaries and downloads (Windows)
