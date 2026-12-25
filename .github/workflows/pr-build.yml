@@ -69,7 +69,15 @@ jobs:
 
       - name: Install dependencies (macOS)
         if: matrix.name == 'macos'
-        run: brew install pkg-config ninja fftw aubio sound-touch rubberband
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          brew install pkg-config ninja fftw sound-touch rubberband
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          "$RUNNER_TEMP/vcpkg/vcpkg" install 'aubio[core]' --triplet x64-osx
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/vcpkg/installed/x64-osx/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Cache vcpkg packages (Windows)
         if: matrix.name == 'windows'
