@@ -137,7 +137,7 @@ jobs:
 
       - name: Install dependencies (macOS)
         if: matrix.name == 'macos'
-        run: brew install pkg-config ninja fftw aubio sound-touch rubberband
+        run: brew install pkg-config ninja fftw aubio sound-touch rubberband dylibbundler
 
       - name: Cache vcpkg packages (Windows)
         if: matrix.name == 'windows'
@@ -240,8 +240,21 @@ jobs:
           mkdir -p package
           cp -r "build/MXTune_artefacts/Release/VST3/MXTune.vst3" package/
           cp -r "build/MXTune_artefacts/Release/AU/MXTune.component" package/
-          codesign --force --sign - "package/MXTune.vst3"
-          codesign --force --sign - "package/MXTune.component"
+          for bundle in package/MXTune.vst3 package/MXTune.component; do
+            dylibbundler -b -cd -ns -x "$bundle/Contents/MacOS/MXTune" \
+              -d "$bundle/Contents/Frameworks" -p '@loader_path/../Frameworks/'
+            while IFS= read -r -d '' library; do
+              codesign --force --sign - "$library"
+            done < <(find "$bundle/Contents/Frameworks" -type f -name '*.dylib' -print0)
+            codesign --force --sign - "$bundle"
+            codesign --verify --deep --strict "$bundle"
+            while IFS= read -r -d '' binary; do
+              if otool -L "$binary" | grep -E '/opt/homebrew/|/usr/local/|/Cellar/'; then
+                echo "Unbundled dependency in $binary" >&2
+                exit 1
+              fi
+            done < <(find "$bundle/Contents" -type f \( -name MXTune -o -name '*.dylib' \) -print0)
+          done
           cd package && zip -r "../MXTune-${PLUGIN_VERSION}-macos.zip" "MXTune.vst3" "MXTune.component"
 
       - name: Package (Windows)
@@ -250,6 +263,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path package | Out-Null
           Copy-Item -Recurse "build/MXTune_artefacts/VST3/MXTune.vst3" "package/"
+          $runtime = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin"
+          $bundleBin = "package/MXTune.vst3/Contents/x86_64-win"
+          Copy-Item -Path "$runtime/*.dll" -Destination $bundleBin -Force
           Compress-Archive -Path "package/MXTune.vst3" `
             -DestinationPath "MXTune-$env:PLUGIN_VERSION-windows.zip" -Force
 
