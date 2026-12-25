@@ -21,9 +21,10 @@ cmake -S . -B build -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/bui
 cmake --build build --parallel
 ```
 
-The x64-windows triplet links dynamically. The host must be able to locate the
-matching dependency DLLs. Debug and Release builds use their respective vcpkg
-library directories.
+The x64-windows triplet links dynamically. CMake copies the matching vcpkg
+runtime DLLs beside the VST3 binary. Debug and Release builds use their
+respective vcpkg directories. CI checks the packaged Windows bundle for the
+required audio libraries.
 
 ## macOS
 

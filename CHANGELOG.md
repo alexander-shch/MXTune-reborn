@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Bundle Windows vcpkg runtime DLLs beside the VST3 binary and verify them in CI.
+
 ### Added
 - Add background audio-file analysis, transient-aware snapping, and selected-note vibrato estimates.
 - Add optional drift correction and vibrato preservation controls.
