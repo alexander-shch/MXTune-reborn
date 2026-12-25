@@ -39,7 +39,7 @@ jobs:
         include:
           - os: ubuntu-latest
             name: linux
-          - os: macos-latest
+          - os: macos-15-intel
             name: macos
           - os: windows-latest
             name: windows
