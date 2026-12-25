@@ -74,3 +74,12 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
 The PR and release workflows run these tests on Linux, macOS, and Windows before
 packaging. The standalone command above remains available for quick DSP-only checks.
+
+## GitHub Actions caching
+
+The workflows cache JUCE and Catch2 sources, Homebrew downloads, Windows vcpkg
+packages and archives, and compiler outputs. Windows package caches are keyed by
+the vcpkg revision and MSVC toolset. The PR workflow also runs on pushes to
+`master` to populate caches that future pull requests can reuse. GitHub restricts
+cache visibility by branch, so the first run after a cache change or eviction
+can still take longer.
