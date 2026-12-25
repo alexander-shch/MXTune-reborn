@@ -22,8 +22,10 @@ packages for FFTW, Aubio, SoundTouch, Rubber Band, and libsamplerate using
 your distribution's package manager.
 
 On Windows, verify the host and plugin are both 64-bit. Local builds linked
-against dynamic vcpkg libraries require the matching runtime DLLs to be
-available to the host. See [Building](BUILDING.md).
+against dynamic vcpkg libraries should contain the matching runtime DLLs in
+`MXTune.vst3/Contents/x86_64-win/` beside `MXTune.vst3`. Install the entire
+bundle. If the DLLs are missing, rebuild with the vcpkg toolchain and check
+the build output. See [Building](BUILDING.md).
 
 ## No pitch contour
 
