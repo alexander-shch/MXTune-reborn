@@ -16,6 +16,9 @@
  */
 
 
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include "pitch_detector_aubio.h"
 #include "pitch_detector_talent.h"
 #include "pitch_shifter_talent.h"
@@ -47,62 +50,34 @@ void text_readline::load(const char *text, std::uint32_t len)
 
 std::string text_readline::read_line()
 {
-    const char *end = _text + _len;
+    if (!_text)
+        return {};
+    const char* end = _text + _len;
     _cur = _skip_space(_cur, end);
-    const char *str = _cur;
-    
-    while (_cur < end)
-    {
-        if (*_cur == '\r' || *_cur == '\n')
-        {
-            while (*_cur == '\r' || *_cur == '\n')
-            {
-                _cur++;
-            }
-            break;
-        }
-        _cur++;
-    }
-    return std::string(str, _cur - str);
+    const char* start = _cur;
+    while (_cur < end && *_cur != '\r' && *_cur != '\n')
+        ++_cur;
+    return std::string(start, _cur);
 }
-
-
 
 std::string text_readline::look_line()
 {
-    const char *end = _text + _len;
-    const char *cur = _skip_space(_cur, end);
-    const char *str = cur;
-    
-    while (cur < end)
-    {
-        if (*cur == '\r' || *cur == '\n')
-        {
-            while (*cur == '\r' || *cur == '\n')
-            {
-                cur++;
-            }
-            break;
-        }
-        cur++;
-    }
-    return std::string(str, cur - str);
+    if (!_text)
+        return {};
+    const char* end = _text + _len;
+    const char* start = _skip_space(_cur, end);
+    const char* cur = start;
+    while (cur < end && *cur != '\r' && *cur != '\n')
+        ++cur;
+    return std::string(start, cur);
 }
 
-
-const char *text_readline::_skip_space(const char *str, const char *end)
+const char* text_readline::_skip_space(const char* str, const char* end)
 {
-    while (str < end)
-    {
-        if (!std::isspace(*str))
-        {
-            break;
-        }
-        str++;
-    }
+    while (str < end && std::isspace(static_cast<unsigned char>(*str)))
+        ++str;
     return str;
 }
-
 
 mx_tune::mx_tune(unsigned int sample_rate)
     : _tune()
@@ -111,7 +86,9 @@ mx_tune::mx_tune(unsigned int sample_rate)
     , _detector(new pitch_detector_aubio(sample_rate, "yinfast"))
     , _shifter_type(SHIFTER_TYPE_SOUND_TOUCH)
     , _shifter(new pitch_shifter_st(sample_rate))
+    , _shifter_right(new pitch_shifter_st(sample_rate))
     , _delay(sample_rate)
+    , _delay_right(sample_rate)
     , _aref(440)
     , _misc()
     , _sample_rate(sample_rate)
@@ -133,6 +110,7 @@ mx_tune::mx_tune(unsigned int sample_rate)
     _detector->set_vthresh(_conf_detect_thresh);
     _detector->set_aref(_aref);
     _shifter->set_aref(_aref);
+    _shifter_right->set_aref(_aref);
     _m_tune.set_vthresh(_conf_shift_thresh);
     
     for (std::int32_t i = 0; i < 12; i++)
@@ -178,11 +156,14 @@ void mx_tune::set_aref(float aref)
     _aref = aref;
     _detector->set_aref(aref);
     _shifter->set_aref(aref);
+    _shifter_right->set_aref(aref);
 }
 
 void mx_tune::set_mix(float mix)
 {
+    _mix = mix;
     _shifter->set_mix(mix);
+    _shifter_right->set_mix(mix);
 }
 
 void mx_tune::set_misc_param(const std::string& misc)
@@ -323,14 +304,33 @@ std::list<std::pair<manual_tune::pitch_node, float> > mx_tune::get_outpitch(floa
 }
 
 
-void mx_tune::run(float* in, float *out, std::int32_t n, float timestamp)
+void mx_tune::run(float* in, float* out, std::int32_t n, float timestamp)
 {
+    run_stereo(in, out, nullptr, nullptr, n, timestamp);
+}
+
+void mx_tune::run_stereo(float* in, float* out, float* right_in, float* right_out,
+                         std::int32_t n, float timestamp)
+{
+    // Use the right channel as the pitch reference for a left-silent block.
+    bool use_right = right_in && right_out;
+    if (use_right)
+    {
+        for (std::int32_t i = 0; i < n; ++i)
+        {
+            if (std::fabs(in[i]) > 0.00001f)
+            {
+                use_right = false;
+                break;
+            }
+        }
+    }
     for (std::int32_t i = 0; i < n; i++)
     {
         float inpitch;
         float conf;
         
-        if (_detector->get_pitch(in[i], inpitch, conf))
+        if (_detector->get_pitch(use_right ? right_in[i] : in[i], inpitch, conf))
         {
             float time_end = timestamp + (float)i / (float)_sample_rate;
             float time_begin = time_end - _detector->get_time();
@@ -364,9 +364,12 @@ void mx_tune::run(float* in, float *out, std::int32_t n, float timestamp)
             }
             
             _shifter->update_shifter_variables(inpitch, outpitch);
+            _shifter_right->update_shifter_variables(inpitch, outpitch);
         }
         
         out[i] = _delay.process(_shifter->shifter(in[i]));
+        if (right_in && right_out)
+            right_out[i] = _delay_right.process(_shifter_right->shifter(right_in[i]));
     }
 }
 
@@ -404,6 +407,7 @@ void mx_tune::record_midi_to_note(std::int32_t n, float timestamp,
                 else
                 {
                     std::shared_ptr<manual_tune::tune_node> tune(new manual_tune::tune_node());
+                    tune->is_manual = true;
                     tune->time_start = _midi_note_on_time;
                     tune->time_end = midi_note_off_time;
                     tune->pitch_start = _midi_note - 69;
@@ -439,6 +443,7 @@ void mx_tune::record_midi_to_note(std::int32_t n, float timestamp,
         if (_midi_note_on && _midi_note_off)
         {
             std::shared_ptr<manual_tune::tune_node> tune(new manual_tune::tune_node());
+            tune->is_manual = true;
             tune->time_start = _midi_note_on_time;
             tune->time_end = midi_note_off_time;
             tune->pitch_start = _midi_note - 69;
@@ -526,36 +531,31 @@ void mx_tune::_set_detector(std::uint32_t detector_type)
 
 void mx_tune::_set_shifter(std::uint32_t shifter_type)
 {
-    if (shifter_type == SHIFTER_TYPE_TALENT)
+    auto create = [this, shifter_type]() -> std::shared_ptr<pitch_shifter>
     {
-        _shifter.reset(new pitch_shifter_talent(_sample_rate));
-        _shifter->set_aref(_aref);
-        _apply_misc_param();
-        _shifter_type = shifter_type;
-    }
-    else if (shifter_type == SHIFTER_TYPE_SOUND_TOUCH)
-    {
-        _shifter.reset(new pitch_shifter_st(_sample_rate));
-        _shifter->set_aref(_aref);
-        _apply_misc_param();
-        _shifter_type = shifter_type;
-    }
-    else if (shifter_type == SHIFTER_TYPE_RUBBERBAND)
-    {
-        _shifter.reset(new pitch_shifter_rb(_sample_rate));
-        _shifter->set_aref(_aref);
-        _apply_misc_param();
-        _shifter_type = shifter_type;
-    }
-    else if (shifter_type == SHIFTER_TYPE_SMB)
-    {
-        _shifter.reset(new pitch_shifter_smb(_sample_rate));
-        _shifter->set_aref(_aref);
-        _apply_misc_param();
-        _shifter_type = shifter_type;
-    }
+        switch (shifter_type)
+        {
+            case SHIFTER_TYPE_TALENT: return std::make_shared<pitch_shifter_talent>(_sample_rate);
+            case SHIFTER_TYPE_SOUND_TOUCH: return std::make_shared<pitch_shifter_st>(_sample_rate);
+            case SHIFTER_TYPE_RUBBERBAND: return std::make_shared<pitch_shifter_rb>(_sample_rate);
+            case SHIFTER_TYPE_SMB: return std::make_shared<pitch_shifter_smb>(_sample_rate);
+            default: return {};
+        }
+    };
+    auto left = create();
+    if (!left)
+        return;
+    auto right = create();
+    _shifter = std::move(left);
+    _shifter_right = std::move(right);
+    _shifter_type = shifter_type;
+    _shifter->set_aref(_aref);
+    _shifter_right->set_aref(_aref);
+    _shifter->set_mix(_mix);
+    _shifter_right->set_mix(_mix);
+    _apply_misc_param();
 }
-    
+
 std::vector<std::string> mx_tune::_string_split(std::string str, const std::string& key)
 {
     std::vector<std::string> out;
@@ -563,7 +563,7 @@ std::vector<std::string> mx_tune::_string_split(std::string str, const std::stri
     std::string::size_type end = 0;
     while ((end = str.find(key, begin)) != str.npos)
     {
-        out.push_back(str.substr(begin, end));
+        out.push_back(str.substr(begin, end - begin));
         begin = end + key.size();
     }
     if (begin < str.size())
@@ -597,14 +597,18 @@ void mx_tune::_apply_misc_param()
         {
             continue;
         }
-        if (_shifter->set_misc_param(v_str[0].c_str(), v_str[1].c_str()))
+        bool shifter_set = _shifter->set_misc_param(v_str[0].c_str(), v_str[1].c_str());
+        _shifter_right->set_misc_param(v_str[0].c_str(), v_str[1].c_str());
+        if (shifter_set)
         {
             continue;
         }
         
         if (v_str[0] == "delay")
         {
-            _delay.set_delay(std::atoi(v_str[1].c_str()));
+            const auto samples = std::atoi(v_str[1].c_str());
+            _delay.set_delay(samples > 0 ? static_cast<std::uint32_t>(samples) : 0);
+            _delay_right.set_delay(samples > 0 ? static_cast<std::uint32_t>(samples) : 0);
             continue;
         }
     }

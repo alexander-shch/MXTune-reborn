@@ -16,16 +16,18 @@
  */
 
 
+#ifndef _USE_MATH_DEFINES
 #define _USE_MATH_DEFINES
+#endif
 #include <math.h>
 #include "manual_tune.h"
 
 manual_tune::manual_tune(std::uint32_t max_len)
-    : _inpitch(new pitch_node[max_len])
-    , _outpitch(new pitch_node[max_len])
-    , _tune_list(new std::shared_ptr<tune_node>[max_len])
+    : _inpitch(new pitch_node[std::max(2u, max_len)])
+    , _outpitch(new pitch_node[std::max(2u, max_len)])
+    , _tune_list(new std::shared_ptr<tune_node>[std::max(2u, max_len)])
     , _select()
-    , _max_len(max_len)
+    , _max_len(std::max(2u, max_len))
     , _len(0)
     , _min_time(0.01)
     , _conf_thresh(0.7)
@@ -129,16 +131,7 @@ manual_tune::pitch_node manual_tune::get_outpitch(float time)
         return pitch_node();
     }
     
-    {
-        const pitch_node& inpitch = _inpitch[idx];
-        while (idx > 0 && inpitch.is_same(_inpitch[idx - 1]))
-        {
-            --idx;
-        }
-    }
-    
     time = _idx2time(idx);
-    
     const pitch_node& outpitch = _outpitch[idx];
     std::shared_ptr<tune_node>& tune = _tune_list[idx];
     if (tune)
@@ -159,64 +152,49 @@ manual_tune::pitch_node manual_tune::get_outpitch(float time)
 
 std::list<std::pair<manual_tune::pitch_node, float> > manual_tune::get_outpitch(float time_begin, float time_end)
 {
-    std::uint32_t begin = _time2idx(time_begin);
-    std::uint32_t end = _time2idx(time_end);
-    
-    if (end >= _max_len)
+    const std::uint32_t begin = _time2idx(time_begin);
+    const std::uint32_t end = _time2idx(time_end);
+    std::list<std::pair<pitch_node, float>> result;
+    pitch_node last_input, last_output;
+    std::shared_ptr<tune_node> last_tune, fitted_tune;
+    float a = 0.0f, b = 0.0f;
+    for (std::uint32_t i = begin; i < end; ++i)
     {
-        end = _max_len - 1;
-    }
-    
-    std::list<std::pair<manual_tune::pitch_node, float> > list;
-    //pitch_node last;
-    pitch_node last_inpitch;
-    
-    float a = 0;
-    float b = 0;
-    std::shared_ptr<tune_node> last_tune;
-    
-    for (std::uint32_t i = begin; i < end; i++)
-    {
-        pitch_node& inpitch = _inpitch[i];
-        std::shared_ptr<tune_node> tune = _tune_list[i];
-        
-        if (inpitch.is_same(last_inpitch))
-        {
-            continue;
-        }
-        last_inpitch = inpitch;
-        
-        if (_select)
-        {
-            if (i >= _time2idx(_select->time_start) && i < _time2idx(_select->time_end))
-            {
-                tune = _select;
-            }
-        }
-        
+        const pitch_node& input = _inpitch[i];
+        auto tune = _tune_list[i];
+        if (_select && i >= _time2idx(_select->time_start) && i < _time2idx(_select->time_end))
+            tune = _select;
+        const float time = _idx2time(i);
+        pitch_node output = _outpitch[i];
         if (tune)
         {
-            pitch_node tmp;
-            float time = _idx2time(i);
-            tmp.conf = inpitch.conf;
-            
-            if (tune != last_tune)
+            if (tune != fitted_tune)
             {
                 _linear_fit_from_inpitch(tune->time_start, tune->time_end, a, b);
+                fitted_tune = tune;
             }
-            last_tune = tune;
-            
-            tmp.pitch = _tune2pitch(tune, time, inpitch.pitch, a, b);
-            list.push_back(std::pair<manual_tune::pitch_node, float>(tmp, time));
+            output.conf = input.conf;
+            output.pitch = _tune2pitch(tune, time, input.pitch, a, b);
         }
-        else
-        {
-            list.push_back(std::pair<manual_tune::pitch_node, float>(_outpitch[i], _idx2time(i)));
-        }
+        if (input.is_same(last_input) && tune == last_tune && output.is_same(last_output))
+            continue;
+        last_input = input;
+        last_output = output;
+        last_tune = tune;
+        result.emplace_back(output, time);
     }
-    return std::move(list);
+    return result;
 }
 
+void manual_tune::reset_state()
+{
+    _select.reset();
+    std::fill_n(_inpitch, _max_len, pitch_node());
+    std::fill_n(_outpitch, _max_len, pitch_node());
+    std::fill_n(_tune_list, _max_len, std::shared_ptr<tune_node>());
+    _len = 0;
+    _history = undo_redo<std::list<tune_node>>();
+}
 
 void manual_tune::clear_inpitch()
 {
@@ -388,87 +366,57 @@ void manual_tune::clear_auto_note()
 
 void manual_tune::snap_key(const std::int32_t notes[12], float time_min_len, float time_max_interval, float attack, float release, float amount)
 {
-    pitch_node last;
-    bool flag = true;
-    std::uint32_t idx_begin = 0;
-    std::uint32_t idx_end = 0;
-    float pitch = 0.;
-    
-    
     _save_history();
-    
-    for (std::uint32_t i = 0; i < _max_len; i++)
-    {
+    for (std::uint32_t i = 0; i < _max_len; ++i)
         if (_tune_list[i] && !_tune_list[i]->is_manual)
-        {
             _tune_list[i].reset();
-        }
-    }
-    
-    for (std::uint32_t i = 0; i < _len; i++)
+
+    bool active = false;
+    std::uint32_t begin = 0, end = 0;
+    float pitch = 0.0f;
+    auto finish = [&]()
     {
-        const pitch_node& inpitch = _inpitch[i];
-        
-        if (last.is_same(inpitch))
+        if (!active)
+            return;
+        const float start_time = _idx2time(begin);
+        const float end_time = _idx2time(end);
+        if (end_time - start_time > time_min_len)
         {
+            auto tune = std::make_shared<tune_node>();
+            tune->time_start = start_time;
+            tune->time_end = end_time;
+            tune->pitch_start = tune->pitch_end = pitch;
+            tune->attack = attack;
+            tune->release = release;
+            tune->amount = amount;
+            _add_auto_tune(tune);
+        }
+        active = false;
+    };
+
+    for (std::uint32_t i = 0; i < _len; ++i)
+    {
+        const auto& node = _inpitch[i];
+        if (node.conf < _conf_thresh || !std::isfinite(node.pitch))
+        {
+            if (active && _idx2time(i) - _idx2time(end) > time_max_interval)
+                finish();
             continue;
         }
-        last = inpitch;
-        
-        bool end = false;
-        if (inpitch.conf < _conf_thresh)
+        const float snapped = _snap_pitch(notes, node.pitch);
+        if (active && (_idx2time(i) - _idx2time(end) > time_max_interval
+                       || std::fabs(snapped - pitch) > 2.0f))
+            finish();
+        if (!active)
         {
-            if (flag)
-            {
-                continue;
-            }
-            end = true;
+            begin = i;
+            pitch = snapped;
+            active = true;
         }
-        
-        float snap_pitch = _snap_pitch(notes, inpitch.pitch);
-        
-        if (flag)
-        {
-            idx_begin = i;
-            pitch = snap_pitch;
-            flag = false;
-        }
-        
-        if ((std::int32_t)snap_pitch == (std::int32_t)pitch)
-        {
-            idx_end = i + 1;
-        }
-        else
-        {
-            float time = _idx2time(i);
-            float time_end = _idx2time(idx_end);
-            if (time - time_end > time_max_interval || fabs(snap_pitch - pitch) > 2.0)
-            {
-                end = true;
-            }
-        }
-        
-        if (end)
-        {
-            flag = true;
-            float time_start = _idx2time(idx_begin);
-            float time_end = _idx2time(idx_end);
-            if (time_end - time_start > time_min_len)
-            {
-                std::shared_ptr<tune_node> tune(new tune_node);
-                tune->time_start = time_start;
-                tune->time_end = time_end;
-                tune->pitch_start = pitch;
-                tune->pitch_end = pitch;
-                tune->attack = attack;
-                tune->release = release;
-                tune->amount = amount;
-                
-                _add_auto_tune(tune);
-            }
-            i = idx_end;
-        }
+        if (snapped == pitch)
+            end = i + 1;
     }
+    finish();
 }
 
 void manual_tune::snap_to_inpitch()
@@ -681,7 +629,7 @@ void manual_tune::_remove_overlap(const std::shared_ptr<tune_node>& tune)
     
     if (idx_end < _max_len)
     {
-        right = _tune_list[idx_end + 1];
+        right = _tune_list[idx_end];
     }
     
     bool flag = false;
@@ -731,39 +679,33 @@ void manual_tune::_add_auto_tune(const std::shared_ptr<tune_node>& tune)
 
 void manual_tune::_linear_fit_from_inpitch(float time_begin, float time_end, float& a, float& b)
 {
-    float x_sum = 0;
-    float y_sum = 0;
-    float x2_sum = 0;
-    float xy_sum = 0;
-    
-    std::int32_t begin = _time2idx(time_begin);
-    std::int32_t end = _time2idx(time_end);
-    std::int32_t n = end - begin;
-    pitch_node last_inpitch;
-    
-    for (std::int32_t i = begin; i < end; i++)
+    const std::uint32_t begin = _time2idx(time_begin);
+    const std::uint32_t end = _time2idx(time_end);
+    double x_sum = 0, y_sum = 0, x2_sum = 0, xy_sum = 0;
+    std::uint32_t count = 0;
+    pitch_node last;
+    bool have_last = false;
+    for (std::uint32_t i = begin; i < end; ++i)
     {
-        const pitch_node& inpitch = _inpitch[i];
-        if (inpitch.is_same(last_inpitch))
-        {
+        const pitch_node& node = _inpitch[i];
+        if (have_last && node.is_same(last))
             continue;
-        }
-        last_inpitch = inpitch;
-        
-        if (inpitch.conf < _conf_thresh)
-        {
+        last = node;
+        have_last = true;
+        if (node.conf < _conf_thresh || !std::isfinite(node.pitch))
             continue;
-        }
-        
-        float time = _idx2time(i);
-        x_sum += time;
-        y_sum += inpitch.pitch;
-        x2_sum += time * time;
-        xy_sum += time * inpitch.pitch;
+        const double x = _idx2time(i);
+        const double y = node.pitch;
+        x_sum += x;
+        y_sum += y;
+        x2_sum += x * x;
+        xy_sum += x * y;
+        ++count;
     }
-    
-    a = (n * xy_sum - x_sum * y_sum) / (n * x2_sum - x_sum * x_sum);
-    b = (y_sum - a * x_sum) / n;
+    const double denominator = count * x2_sum - x_sum * x_sum;
+    a = count > 1 && denominator > 1.0e-12
+        ? static_cast<float>((count * xy_sum - x_sum * y_sum) / denominator) : 0.0f;
+    b = count ? static_cast<float>((y_sum - a * x_sum) / count) : 0.0f;
 }
 
 float manual_tune::_tune2pitch(const std::shared_ptr<tune_node>& tune, float time, float inpitch, float a, float b)

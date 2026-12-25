@@ -5,13 +5,13 @@
 
 TEST_CASE("pitch_shifter_smb construction at 44100 Hz", "[pitch_shifter_smb]") {
     pitch_shifter_smb shifter(44100);
-    // get_latency returns sizeof(_in) = 512 * sizeof(float) = 2048
-    REQUIRE(shifter.get_latency() == 2048);
+    // The frame queue adds 511 samples to the measured 512-sample STFT delay.
+    REQUIRE(shifter.get_latency() == 1023);
 }
 
 TEST_CASE("pitch_shifter_smb construction at 48000 Hz", "[pitch_shifter_smb]") {
     pitch_shifter_smb shifter(48000);
-    REQUIRE(shifter.get_latency() == 2048);
+    REQUIRE(shifter.get_latency() == 1023);
 }
 
 TEST_CASE("pitch_shifter_smb update same pitch sets shift to 1.0", "[pitch_shifter_smb]") {
@@ -130,4 +130,34 @@ TEST_CASE("pitch_shifter_smb set_aref no crash", "[pitch_shifter_smb]") {
         shifter.shifter(0.0f);
     }
     REQUIRE(true);
+}
+
+TEST_CASE("SMB shifters have independent state", "[pitch_shifter_smb][instances]") {
+    pitch_shifter_smb reference(44100), first(44100), second(44100);
+    reference.update_shifter_variables(0.0f, 3.0f);
+    first.update_shifter_variables(0.0f, 3.0f);
+    second.update_shifter_variables(0.0f, -3.0f);
+    for (int i = 0; i < 8192; ++i) {
+        float input = 0.5f * std::sin(0.0627f * i);
+        float expected = reference.shifter(input);
+        float actual = first.shifter(input);
+        second.shifter(0.4f * std::sin(0.093f * i));
+        REQUIRE(actual == Catch::Approx(expected).margin(0.00001f));
+    }
+}
+
+TEST_CASE("SMB reports the unity-shift impulse peak delay", "[pitch_shifter_smb][latency]") {
+    pitch_shifter_smb shifter(44100);
+    shifter.update_shifter_variables(0.0f, 0.0f);
+    int peak_index = 0;
+    float peak = 0.0f;
+    for (int i = 0; i < 4096; ++i) {
+        float sample = std::fabs(shifter.shifter(i == 0 ? 1.0f : 0.0f));
+        if (sample > peak) {
+            peak = sample;
+            peak_index = i;
+        }
+    }
+    REQUIRE(peak > 0.1f);
+    REQUIRE(peak_index == static_cast<int>(shifter.get_latency()));
 }

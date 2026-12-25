@@ -20,6 +20,7 @@
 //[Headers] You can add your own extra header files here...
 //[/Headers]
 
+#include <cmath>
 #include "SettingGui.h"
 
 
@@ -69,6 +70,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     comboBoxDetAlg->setTextWhenNoChoicesAvailable (TRANS("(no choices)"));
     comboBoxDetAlg->addItem (TRANS("autotalent"), 1);
     comboBoxDetAlg->addItem (TRANS("aubio(yinfast)"), 2);
+    comboBoxDetAlg->addItem (TRANS("aubio(yin)"), 3);
     comboBoxDetAlg->addListener (this);
 
     comboBoxDetAlg->setBounds (80, 32, 120, 24);
@@ -219,8 +221,8 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
 
 
     //[Constructor] You can add your own custom stuff here..
-    comboBoxDetAlg->setSelectedId(_proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_DET_ALG) + 1, dontSendNotification);
-    comboBoxSftAlg->setSelectedId(_proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_SFT_ALG) + 1, dontSendNotification);
+    comboBoxDetAlg->setSelectedId(static_cast<int>(std::round(_proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_DET_ALG))) + 1, dontSendNotification);
+    comboBoxSftAlg->setSelectedId(static_cast<int>(std::round(_proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_SFT_ALG))) + 1, dontSendNotification);
 
     sliderMinFreq->setValue(_proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_DET_MIN_FREQ), dontSendNotification);
     sliderMaxFreq->setValue(_proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_DET_MAX_FREQ), dontSendNotification);

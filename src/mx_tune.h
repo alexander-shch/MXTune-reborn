@@ -19,6 +19,9 @@
 #ifndef __AUTOTALENT2_H__
 #define __AUTOTALENT2_H__
 #include <cstdint>
+#include <memory>
+#include <string>
+#include <list>
 #include <vector>
 #include "ring_buffer.h"
 #include "pitch_detector.h"
@@ -127,7 +130,10 @@ public:
     
     std::list<std::pair<manual_tune::pitch_node, float> > get_outpitch(float time_begin, float time_end);
     
-    void run(float *in, float *out, std::int32_t n, float timestamp  = 0.0);
+    void run(float *in, float *out, std::int32_t n, float timestamp = 0.0);
+    // Both channels follow the left pitch, or the right when the left is silent.
+    void run_stereo(float* left_in, float* left_out, float* right_in, float* right_out,
+                    std::int32_t n, float timestamp = 0.0);
     
     void record_midi_to_note(std::int32_t n, float timestamp,
                                 const std::list<midi_msg_node>& midi_list,
@@ -148,8 +154,11 @@ private:
     std::shared_ptr<pitch_detector> _detector;
     std::uint32_t _shifter_type;
     std::shared_ptr<pitch_shifter> _shifter;
+    std::shared_ptr<pitch_shifter> _shifter_right;
+    float _mix = 1.0f;
     
     delay _delay;
+    delay _delay_right;
     
     float _aref;
     std::string _misc;

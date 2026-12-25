@@ -351,7 +351,7 @@ TEST_CASE("unselect_tune writes the node back after selection", "[manual_tune][s
     REQUIRE(mt.get_tune(1.0f) != nullptr);
 }
 
-TEST_CASE("unselect_tune clears selection — double unselect is safe", "[manual_tune][select]") {
+TEST_CASE("unselect_tune clears selection - double unselect is safe", "[manual_tune][select]") {
     manual_tune mt;
     auto n = make_node(0.0f, 2.0f, 5.0f);
     mt.add_tune(n);
@@ -407,4 +407,55 @@ TEST_CASE("check_key returns true and populates weights from pitch data", "[manu
     float sum = 0.0f;
     for (int i = 0; i < 12; ++i) sum += weights[i];
     REQUIRE(sum == Catch::Approx(1.0f).margin(0.001f));
+}
+
+TEST_CASE("constant final pitch is snapped without a terminator", "[manual_tune][snap]") {
+    manual_tune mt(2000);
+    fill_pitch(mt, 0.1f, 0.8f, 2.0f);
+    mt.snap_key(ALL_NOTES, 0.1f, 0.05f, 0.01f, 0.01f, 1.0f);
+    auto note = mt.get_tune(0.5f);
+    REQUIRE(note != nullptr);
+    REQUIRE(note->time_start == Catch::Approx(0.1f));
+    REQUIRE(note->time_end == Catch::Approx(0.8f));
+}
+
+TEST_CASE("pitch evaluation without detected input remains finite", "[manual_tune][outpitch]") {
+    manual_tune mt(2000);
+    auto note = make_node(0.1f, 0.8f, 2.0f);
+    mt.add_tune(note);
+    REQUIRE(std::isfinite(mt.get_outpitch(0.5f).pitch));
+}
+
+TEST_CASE("reset_state clears data and undo history", "[manual_tune][state]") {
+    manual_tune mt(2000);
+    fill_pitch(mt, 0.1f, 0.8f, 2.0f);
+    auto note = make_node(0.1f, 0.8f, 2.0f);
+    mt.add_tune(note);
+    mt.reset_state();
+    mt.undo();
+    REQUIRE(mt.get_time_len() == 0.0f);
+    REQUIRE(mt.get_inpitch(0.5f).conf == 0.0f);
+    REQUIRE(mt.get_tune(0.5f) == nullptr);
+}
+
+TEST_CASE("overlap preserves the right side at the boundary", "[manual_tune][tune]") {
+    manual_tune mt(2000);
+    auto first = make_node(0.1f, 1.5f, 1.0f);
+    auto second = make_node(0.5f, 1.0f, 3.0f);
+    mt.add_tune(first);
+    mt.add_tune(second);
+    REQUIRE(mt.get_tune(0.499f)->pitch_start == 1.0f);
+    REQUIRE(mt.get_tune(0.999f)->pitch_start == 3.0f);
+    REQUIRE(mt.get_tune(1.0f)->pitch_start == 1.0f);
+}
+
+TEST_CASE("constant input respects separate tune regions", "[manual_tune][outpitch]") {
+    manual_tune mt(2000);
+    fill_pitch(mt, 0.1f, 1.5f, 0.0f);
+    auto first = make_node(0.1f, 0.7f, 2.0f);
+    auto second = make_node(0.8f, 1.4f, 5.0f);
+    mt.add_tune(first);
+    mt.add_tune(second);
+    REQUIRE(mt.get_outpitch(0.4f).pitch == Catch::Approx(2.0f).margin(0.001f));
+    REQUIRE(mt.get_outpitch(1.1f).pitch == Catch::Approx(5.0f).margin(0.001f));
 }

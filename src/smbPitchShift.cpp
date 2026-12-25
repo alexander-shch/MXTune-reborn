@@ -39,6 +39,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdio.h>
+#include "smbPitchShift.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -52,7 +53,7 @@ double smbAtan2(double x, double y);
 // -----------------------------------------------------------------------------------------------------------------
 
 
-void smbPitchShift(float pitchShift, long numSampsToProcess, long fftFrameSize, long osamp, float sampleRate, float *indata, float *outdata)
+void smbPitchShift(smb_pitch_shift_state& state, float pitchShift, long numSampsToProcess, long fftFrameSize, long osamp, float sampleRate, float *indata, float *outdata)
 /*
 	Routine smbPitchShift(). See top of file for explanation
 	Purpose: doing pitch shifting while maintaining duration using the Short
@@ -61,17 +62,17 @@ void smbPitchShift(float pitchShift, long numSampsToProcess, long fftFrameSize, 
 */
 {
 
-	static float gInFIFO[MAX_FRAME_LENGTH];
-	static float gOutFIFO[MAX_FRAME_LENGTH];
-	static float gFFTworksp[2*MAX_FRAME_LENGTH];
-	static float gLastPhase[MAX_FRAME_LENGTH/2+1];
-	static float gSumPhase[MAX_FRAME_LENGTH/2+1];
-	static float gOutputAccum[2*MAX_FRAME_LENGTH];
-	static float gAnaFreq[MAX_FRAME_LENGTH];
-	static float gAnaMagn[MAX_FRAME_LENGTH];
-	static float gSynFreq[MAX_FRAME_LENGTH];
-	static float gSynMagn[MAX_FRAME_LENGTH];
-	static long gRover = false, gInit = false;
+	auto& gInFIFO = state.in_fifo;
+	auto& gOutFIFO = state.out_fifo;
+	auto& gFFTworksp = state.fft_workspace;
+	auto& gLastPhase = state.last_phase;
+	auto& gSumPhase = state.sum_phase;
+	auto& gOutputAccum = state.output_accum;
+	auto& gAnaFreq = state.ana_freq;
+	auto& gAnaMagn = state.ana_magn;
+	auto& gSynFreq = state.syn_freq;
+	auto& gSynMagn = state.syn_magn;
+	auto& gRover = state.rover;
 	double magn, phase, tmp, window, real, imag;
 	double freqPerBin, expct;
 	long i,k, qpd, index, inFifoLatency, stepSize, fftFrameSize2;
@@ -83,19 +84,6 @@ void smbPitchShift(float pitchShift, long numSampsToProcess, long fftFrameSize, 
 	expct = 2.*M_PI*(double)stepSize/(double)fftFrameSize;
 	inFifoLatency = fftFrameSize-stepSize;
 	if (gRover == false) gRover = inFifoLatency;
-
-	/* initialize our static arrays */
-	if (gInit == false) {
-		memset(gInFIFO, 0, MAX_FRAME_LENGTH*sizeof(float));
-		memset(gOutFIFO, 0, MAX_FRAME_LENGTH*sizeof(float));
-		memset(gFFTworksp, 0, 2*MAX_FRAME_LENGTH*sizeof(float));
-		memset(gLastPhase, 0, (MAX_FRAME_LENGTH/2+1)*sizeof(float));
-		memset(gSumPhase, 0, (MAX_FRAME_LENGTH/2+1)*sizeof(float));
-		memset(gOutputAccum, 0, 2*MAX_FRAME_LENGTH*sizeof(float));
-		memset(gAnaFreq, 0, MAX_FRAME_LENGTH*sizeof(float));
-		memset(gAnaMagn, 0, MAX_FRAME_LENGTH*sizeof(float));
-		gInit = true;
-	}
 
 	/* main processing loop */
 	for (i = 0; i < numSampsToProcess; i++){

@@ -36,6 +36,10 @@ add_executable(mxtune_tests
     ${SRC_DIR}/smbPitchShift.cpp
 )
 
+if(MSVC)
+    target_compile_definitions(mxtune_tests PRIVATE _USE_MATH_DEFINES)
+endif()
+
 target_include_directories(mxtune_tests PRIVATE ${SRC_DIR})
 target_link_libraries(mxtune_tests PRIVATE Catch2::Catch2WithMain)
 

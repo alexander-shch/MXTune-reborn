@@ -1,31 +1,60 @@
 # Building MXTune from Source
 
+Install CMake 4.0 or newer, Git, and a C++17 compiler. The plugin also requires JUCE 8 and the audio libraries listed below. CI uses JUCE 8.0.12.
+
+## JUCE
+
+From the repository root, place JUCE in the directory expected by CMake.
+
+```sh
+git clone --branch 8.0.12 --depth 1 https://github.com/juce-framework/JUCE.git third_party/JUCE
+```
+
+To reuse an existing JUCE checkout, pass the following option to the configure command, replacing the path with your checkout location.
+
+```sh
+-DMXTUNE_JUCE_SOURCE_DIR=/path/to/JUCE
+```
+
+## Windows
+
+Install Visual Studio Build Tools with the C++ desktop workload and use vcpkg with the x64-windows triplet. Set VCPKG_ROOT to your vcpkg directory, then run in a Visual Studio developer PowerShell.
+
+```powershell
+vcpkg install fftw3 'aubio[core]' soundtouch rubberband libsamplerate --triplet x64-windows
+cmake -S . -B build -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF
+cmake --build build --parallel
+```
+
 ## macOS
 
-Prerequisites: Homebrew, Xcode command-line tools, CMake, Git.
+Install Xcode command line tools, Ninja, and the Homebrew dependencies.
 
-```bash
-./build_macos.sh
+```sh
+brew install cmake ninja pkg-config fftw aubio sound-touch rubberband
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF
+cmake --build build --parallel
 ```
-
-The script handles framework bundling, rpath fixing, and deep-signing automatically. See [DEVELOPER_NOTES.md](./DEVELOPER_NOTES.md#macos-self-contained-bundles) for details.
-
-## Windows (MSYS2 / MinGW-w64)
-
-Prerequisites: [MSYS2](https://www.msys2.org/), MINGW64 environment.
-
-```bash
-./build_windows.sh
-```
-
-Dependencies are statically linked to avoid missing DLL issues at runtime.
 
 ## Linux
 
-Prerequisites: GCC, CMake, pkg-config, and development headers for FFTW, SoundTouch, Aubio, RubberBand, libsamplerate.
+Install the C++ toolchain, Ninja, pkg-config, FFTW3, Aubio, SoundTouch, Rubber Band, libsamplerate and the JUCE Linux GUI/audio development dependencies. The PR build workflow lists the Ubuntu package names.
 
-```bash
-./build_linux.sh
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF
+cmake --build build --parallel
 ```
 
-The Linux build produces a dynamically linked `.so` inside a standard `.vst3` bundle structure.
+Built bundles are under `build/MXTune_artefacts`. The copy option defaults to ON and may require permission to write to the system plugin directory. Runtime audio libraries must be available to the host when dynamically linked.
+
+## Tests
+
+Run the standalone DSP tests without building the plugin. The test configuration downloads Catch2 3.7.1 on first configure.
+
+```sh
+cmake -S tests -B build-tests
+cmake --build build-tests --parallel
+ctest --test-dir build-tests --output-on-failure
+```
+
+Alternatively, configure the plugin with `-DMXTUNE_BUILD_TESTS=ON` to include the tests in the same build.

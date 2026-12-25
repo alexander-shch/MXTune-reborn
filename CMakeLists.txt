@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 4.0)
 
 file(READ "${CMAKE_CURRENT_LIST_DIR}/VERSION" MXTUNE_VERSION)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/VERSION")
 string(STRIP "${MXTUNE_VERSION}" MXTUNE_VERSION)
 project(MXTune VERSION ${MXTUNE_VERSION})
 
@@ -8,23 +9,33 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-add_subdirectory(third_party/JUCE)
+option(MXTUNE_COPY_PLUGIN_AFTER_BUILD "Copy built plugins to the system plugin directory" ON)
+option(MXTUNE_BUILD_TESTS "Build the standalone DSP unit tests" OFF)
+
+set(MXTUNE_JUCE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE" CACHE PATH "JUCE source directory")
+add_subdirectory("${MXTUNE_JUCE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/JUCE")
 
 # ---------------------------------------------------------------------------
 # Dependencies
 # ---------------------------------------------------------------------------
 if(WIN32)
-    # Provided by vcpkg via CMAKE_TOOLCHAIN_FILE
-    find_package(FFTW3  CONFIG REQUIRED)
-    find_library(FFTW3F_LIB  NAMES fftw3f  REQUIRED)
-    find_path   (FFTW3_INCLUDE_DIR  NAMES fftw3.h  REQUIRED)
-    find_library(AUBIO_LIB   NAMES aubio   REQUIRED)
-    find_path   (AUBIO_INCLUDE_DIR   NAMES aubio/aubio.h  REQUIRED)
-    find_library(SOUNDTOUCH_LIB NAMES SoundTouch REQUIRED)
-    find_path   (SOUNDTOUCH_INCLUDE_DIR NAMES SoundTouch/SoundTouch.h REQUIRED)
-    find_library(RUBBERBAND_LIB NAMES rubberband REQUIRED)
-    find_path   (RUBBERBAND_INCLUDE_DIR NAMES rubberband/RubberBandStretcher.h REQUIRED)
+    # Imported targets select the correct Debug/Release libraries in multi-config builds.
+    find_package(FFTW3f CONFIG REQUIRED)
+    find_package(Aubio CONFIG REQUIRED)
+    find_package(SoundTouch CONFIG REQUIRED)
     find_package(SampleRate CONFIG REQUIRED)
+    find_path(RUBBERBAND_INCLUDE_DIR NAMES rubberband/RubberBandStretcher.h REQUIRED)
+    if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+        set(_vcpkg_prefix "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
+        find_library(RUBBERBAND_LIBRARY_RELEASE NAMES rubberband
+            PATHS "${_vcpkg_prefix}/lib" NO_DEFAULT_PATH REQUIRED)
+        find_library(RUBBERBAND_LIBRARY_DEBUG NAMES rubberband
+            PATHS "${_vcpkg_prefix}/debug/lib" NO_DEFAULT_PATH)
+    else()
+        find_library(RUBBERBAND_LIBRARY_RELEASE NAMES rubberband REQUIRED)
+    endif()
+    include(SelectLibraryConfigurations)
+    select_library_configurations(RUBBERBAND)
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FFTW3F     REQUIRED IMPORTED_TARGET fftw3f)
@@ -64,7 +75,7 @@ juce_add_plugin(MXTune
     VST3_CATEGORIES             "Fx" "Pitch Shift" "Stereo"
     AU_MAIN_TYPE                kAudioUnitType_Effect
     AU_SANDBOX_SAFE             TRUE
-    COPY_PLUGIN_AFTER_BUILD     TRUE
+    COPY_PLUGIN_AFTER_BUILD     ${MXTUNE_COPY_PLUGIN_AFTER_BUILD}
 )
 
 juce_generate_juce_header(MXTune)
@@ -121,17 +132,12 @@ target_link_libraries(MXTune
 )
 
 if(WIN32)
-    target_include_directories(MXTune PRIVATE
-        "${FFTW3_INCLUDE_DIR}"
-        "${AUBIO_INCLUDE_DIR}"
-        "${SOUNDTOUCH_INCLUDE_DIR}"
-        "${RUBBERBAND_INCLUDE_DIR}"
-    )
+    target_include_directories(MXTune PRIVATE "${RUBBERBAND_INCLUDE_DIR}")
     target_link_libraries(MXTune PRIVATE
-        FFTW3::fftw3 "${FFTW3F_LIB}"
-        "${AUBIO_LIB}"
-        "${SOUNDTOUCH_LIB}"
-        "${RUBBERBAND_LIB}"
+        FFTW3::fftw3f
+        Aubio::aubio
+        SoundTouch::SoundTouch
+        ${RUBBERBAND_LIBRARIES}
         SampleRate::samplerate
     )
 else()
@@ -151,5 +157,10 @@ endif()
 # Dev tooling — AudioPluginHost (macOS only, not built by default)
 # ---------------------------------------------------------------------------
 if(APPLE)
-    add_subdirectory(third_party/JUCE/extras/AudioPluginHost EXCLUDE_FROM_ALL)
+    add_subdirectory("${MXTUNE_JUCE_SOURCE_DIR}/extras/AudioPluginHost" "${CMAKE_CURRENT_BINARY_DIR}/AudioPluginHost" EXCLUDE_FROM_ALL)
+endif()
+
+if(MXTUNE_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()

@@ -79,7 +79,7 @@ TEST_CASE("auto_tune C# is pulled toward adjacent scale notes in C major", "[aut
     REQUIRE(result <= 2.0f);
 }
 
-TEST_CASE("auto_tune amount=0 disables correction — out-of-key note unchanged", "[auto_tune]") {
+TEST_CASE("auto_tune amount=0 disables correction - out-of-key note unchanged", "[auto_tune]") {
     auto_tune at;
     at.set_note(c_major);
     at.set_amount(0.0f);

@@ -18,7 +18,7 @@ def get_current_version():
 def get_last_tag():
     try:
         result = subprocess.run(
-            ["git", "describe", "--tags", "--abbrev=0"],
+            ["git", "describe", "--tags", "--abbrev=0", "--exclude", f"v{get_current_version()}"],
             capture_output=True, text=True, check=True
         )
         return result.stdout.strip()

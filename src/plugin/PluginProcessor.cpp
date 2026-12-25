@@ -19,8 +19,8 @@ MXTuneAudioProcessor::MXTuneAudioProcessor()
 {
     for (std::uint32_t i = 0; i < PARAMETER_ID_NUM; i++)
     {
-        _parameters[i].parameter = new PluginParameter(_parameters[i].name, _parameters[i].def / _parameters[i].scale,
-            _parameters[i].min / _parameters[i].scale, _parameters[i].max / _parameters[i].scale, _parameters[i].is_boolean);
+        _parameters[i].parameter = new PluginParameter(_parameters[i].name, _parameters[i].def,
+            _parameters[i].min, _parameters[i].max, _parameters[i].is_boolean);
         _parameters[i].parameter->addListener(this);
         addParameter(_parameters[i].parameter);
     }
@@ -187,15 +187,17 @@ void MXTuneAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
         std::int32_t num_samples =  buffer.getNumSamples();
         if (_mx_tune)
         {
-            _mx_tune->run(channel_data, channel_data, num_samples, _cur_time);
+            if (totalNumInputChannels > 1)
+            {
+                auto* right = buffer.getWritePointer(1);
+                _mx_tune->run_stereo(channel_data, channel_data, right, right, num_samples, _cur_time);
+            }
+            else
+                _mx_tune->run(channel_data, channel_data, num_samples, _cur_time);
             _record_midi_to_note(midiMessages, num_samples, _cur_time);
             _output_midi_from_note(midiMessages, num_samples, _cur_time);
         }
         
-        for (int channel = 1; channel < totalNumInputChannels; ++channel)
-        {
-            buffer.copyFrom(channel, 0, channel_data, num_samples);
-        }
     }
     
 }
@@ -245,6 +247,15 @@ void MXTuneAudioProcessor::getStateInformation (MemoryBlock& destData)
             node.setProperty("conf",  i.first.conf,  nullptr);
             node.setProperty("time",  i.second,       nullptr);
             inpitchTree.appendChild(node, nullptr);
+        }
+        // A final boundary closes the last run when the state is restored.
+        if (!inpitch.empty())
+        {
+            ValueTree end("p");
+            end.setProperty("pitch", inpitch.back().first.pitch, nullptr);
+            end.setProperty("conf", inpitch.back().first.conf, nullptr);
+            end.setProperty("time", time_end, nullptr);
+            inpitchTree.appendChild(end, nullptr);
         }
         root.appendChild(inpitchTree, nullptr);
     }
@@ -300,8 +311,14 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
     const char *last = first + sizeInBytes - 1;
 
 
-    _mx_tune->get_manual_tune().disable_history();
-    
+    auto& manual = _mx_tune->get_manual_tune();
+    struct RestoreHistory
+    {
+        manual_tune& tune;
+        ~RestoreHistory() { tune.enable_history(); }
+    } restoreHistory{manual};
+    manual.disable_history();
+
     if (*first == '{' && *last == '}')
     {
         var root = JSON::fromString(String(first, sizeInBytes));
@@ -317,6 +334,10 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
             return;
         }
         
+        if (!root["inpitch"].isArray() || !root["tune"].isArray())
+            return;
+        manual.reset_state();
+
         {
             var inpitch = root["inpitch"];
             if (!inpitch.isArray())
@@ -391,9 +412,9 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
             }
         }
         
-        if (root.hasProperty("paramters"))
+        if (root.hasProperty("parameters") || root.hasProperty("paramters"))
         {
-            var paramters = root["paramters"];
+            var paramters = root.hasProperty("parameters") ? root["parameters"] : root["paramters"];
             if (!paramters.isArray())
             {
                 return;
@@ -439,6 +460,8 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
             _mx_tune->get_manual_tune().enable_history();
             return;
         }
+
+        manual.reset_state();
 
         // inpitch: set_inpitch expects consecutive (last, current) pairs
         {
@@ -507,7 +530,11 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
 
 void MXTuneAudioProcessor::parameterValueChanged (int parameterIndex, float newValue)
 {
+    if (parameterIndex < 0 || parameterIndex >= PARAMETER_ID_NUM)
+        return;
     std::lock_guard<std::mutex> l(_mtx);
+    // DSP handlers use the original scaled units.
+    newValue = _parameters[parameterIndex].parameter->fromNormalized(newValue) / _parameters[parameterIndex].scale;
 
     if (parameterIndex >= PARAMETER_ID_A && parameterIndex <= PARAMETER_ID_Ab)
     {
@@ -625,7 +652,7 @@ float MXTuneAudioProcessor::get_parameter(std::uint32_t id)
 {
     if (id < PARAMETER_ID_NUM)
     {
-        return _parameters[id].parameter->getValue() * _parameters[id].scale;
+        return _parameters[id].parameter->fromNormalized(_parameters[id].parameter->getValue());
     }
     return 0.;
 }
@@ -642,11 +669,7 @@ void MXTuneAudioProcessor::set_parameter(std::uint32_t id, float v)
         {
             v = _parameters[id].max;
         }
-        v = v / _parameters[id].scale;
-        if (v > 1.0)
-        {
-            v = 1.0;
-        }
+        v = _parameters[id].parameter->toNormalized(v);
         _parameters[id].parameter->beginChangeGesture();
         _parameters[id].parameter->setValueNotifyingHost(v);
         _parameters[id].parameter->endChangeGesture();

@@ -106,6 +106,7 @@ public:
     pitch_node get_outpitch(float time);
     std::list<std::pair<pitch_node, float> > get_outpitch(float time_begin, float time_end);
     
+    void reset_state();
     void clear_inpitch();
     void clear_outpitch();
     
