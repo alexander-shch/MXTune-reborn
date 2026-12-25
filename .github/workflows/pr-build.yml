@@ -285,5 +285,9 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
 
+      - name: Verify Windows VST3 runtime
+        if: matrix.name == 'windows'
+        run: cmake "-DBUNDLE_DIR=build/MXTune_artefacts/Release/VST3/MXTune.vst3" -P cmake/VerifyWindowsBundle.cmake
+
       - name: Run plugin and DSP regression tests
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error

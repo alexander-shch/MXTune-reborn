@@ -160,6 +160,17 @@ if(WIN32)
         ${RUBBERBAND_LIBRARIES}
         SampleRate::samplerate
     )
+    # Copy the selected vcpkg configuration beside the actual VST3 binary.
+    # The target directory works with both Ninja and multi-config generators.
+    if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+        add_custom_command(TARGET MXTune_VST3 POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DRUNTIME_DIR=${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/$<IF:$<CONFIG:Debug>,debug/bin,bin>"
+                "-DBUNDLE_DIR=$<TARGET_FILE_DIR:MXTune_VST3>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyWindowsRuntime.cmake"
+            VERBATIM
+        )
+    endif()
 else()
     target_include_directories(MXTune PRIVATE "${_soundtouch_inc_parent}")
     target_link_libraries(MXTune PRIVATE
