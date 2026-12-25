@@ -134,7 +134,7 @@ jobs:
       - name: Configure (Linux)
         if: matrix.name == 'linux'
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMXTUNE_BUILD_TESTS=ON -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -Wno-dev
 
@@ -143,7 +143,7 @@ jobs:
         run: |
           HOMEBREW_PREFIX="$(brew --prefix)"
           export PKG_CONFIG_PATH="${HOMEBREW_PREFIX}/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMXTUNE_BUILD_TESTS=ON -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF \
             -DCMAKE_PREFIX_PATH="$HOMEBREW_PREFIX" \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -Wno-dev
@@ -151,7 +151,7 @@ jobs:
       - name: Configure (Windows)
         if: matrix.name == 'windows'
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMXTUNE_BUILD_TESTS=ON -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows `
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_C_COMPILER_LAUNCHER=sccache `
@@ -159,3 +159,6 @@ jobs:
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Run plugin and DSP regression tests
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error

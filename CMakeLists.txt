@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(MXTUNE_COPY_PLUGIN_AFTER_BUILD "Copy built plugins to the system plugin directory" ON)
-option(MXTUNE_BUILD_TESTS "Build the standalone DSP unit tests" OFF)
+option(MXTUNE_BUILD_TESTS "Build DSP and plugin regression tests" OFF)
 
 set(MXTUNE_JUCE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE" CACHE PATH "JUCE source directory")
 add_subdirectory("${MXTUNE_JUCE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/JUCE")

@@ -25,6 +25,7 @@ add_executable(mxtune_tests
     test_pitch_shifter_talent.cpp
     test_pitch_shifter_smb.cpp
     test_svf_filter.cpp
+    test_smb_regression.cpp
     ${SRC_DIR}/midi_msg.cpp
     ${SRC_DIR}/delay.cpp
     ${SRC_DIR}/ring_buffer.cpp
@@ -47,3 +48,17 @@ enable_testing()
 list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)
 catch_discover_tests(mxtune_tests)
+
+# Exercise the real processor and state format when the plugin is available.
+if(TARGET MXTune)
+    add_executable(mxtune_plugin_tests test_plugin_regression.cpp)
+    target_include_directories(mxtune_plugin_tests PRIVATE
+        $<TARGET_PROPERTY:MXTune,INCLUDE_DIRECTORIES>
+        ${CMAKE_BINARY_DIR}/MXTune_artefacts/JuceLibraryCode
+        ${SRC_DIR} ${SRC_DIR}/plugin)
+    target_compile_definitions(mxtune_plugin_tests PRIVATE
+        $<TARGET_PROPERTY:MXTune,COMPILE_DEFINITIONS>
+        MXTUNE_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+    target_link_libraries(mxtune_plugin_tests PRIVATE MXTune Catch2::Catch2WithMain)
+    catch_discover_tests(mxtune_plugin_tests)
+endif()

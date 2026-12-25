@@ -58,3 +58,19 @@ ctest --test-dir build-tests --output-on-failure
 ```
 
 Alternatively, configure the plugin with `-DMXTUNE_BUILD_TESTS=ON` to include the tests in the same build.
+
+The plugin build also runs the processor integration tests, including host parameter
+ordering, saved-state restoration, legacy JSON, stereo and bypass behavior, detector
+sample rates, MIDI timing, and all four shifters. Signal tests check pitch movement
+and automatic correction. The checked-in `tests/fixtures/state-v2.0.1.b64` was
+captured from the 2.0.1 processor and should remain unchanged when updating the
+serializer.
+
+```sh
+cmake -S . -B build -DMXTUNE_BUILD_TESTS=ON -DMXTUNE_COPY_PLUGIN_AFTER_BUILD=OFF
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure --no-tests=error
+```
+
+The PR and release workflows run these tests on Linux, macOS, and Windows before
+packaging. The standalone command above remains available for quick DSP-only checks.
