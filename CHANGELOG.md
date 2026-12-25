@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-25
+
+### Fixed
+- Correct stereo pitch processing and isolate the SMB shifter state per instance.
+- Fix pitch snapping, parameter normalization, and restoration of plugin state.
+- Correct Windows dependency selection for Debug and Release builds.
+
+### Changed
+- Add regression tests and document standalone test and plugin builds.
+- Make release builds use the tagged source and respect branch protection.
+
 ## [2.0.0] - 2026-04-16
 
 _No significant changes documented._

@@ -53,6 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      source_ref: ${{ steps.resolve.outputs.source_ref }}
 
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +70,12 @@ jobs:
           else
             VERSION=$(cat VERSION | tr -d '[:space:]')
           fi
+          if git rev-parse --verify "refs/tags/v${VERSION}^{commit}" >/dev/null 2>&1; then
+            SOURCE_REF="refs/tags/v${VERSION}"
+          else
+            SOURCE_REF="$GITHUB_SHA"
+          fi
+          echo "source_ref=${SOURCE_REF}" >> $GITHUB_OUTPUT
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
           echo "Resolved version: ${VERSION}"
 
@@ -82,18 +89,6 @@ jobs:
         with:
           name: release-notes
           path: LATEST_RELEASE_NOTES.md
-
-      - name: Commit updated CHANGELOG back to master
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git fetch origin master
-          git checkout master
-          git pull origin master
-          git add CHANGELOG.md
-          git diff --staged --quiet && echo "No changelog changes to commit" && exit 0
-          git commit -m "docs: update changelog for v${{ steps.resolve.outputs.version }} [skip ci]"
-          git push origin master
 
   # ---------------------------------------------------------------------------
   # Build on all three platforms
@@ -118,6 +113,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_ref }}
 
       - name: Install CMake 4
         uses: jwlawson/actions-setup-cmake@v2

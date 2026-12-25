@@ -129,8 +129,25 @@ def update_changelog(version, sections):
         f.write(new_content)
 
 
+def get_existing_release_notes(version):
+    with open("CHANGELOG.md", "r", encoding="utf-8") as f:
+        content = f.read()
+    heading = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n", content, re.MULTILINE)
+    if not heading:
+        return None
+    following = re.search(r"^## \[", content[heading.end():], re.MULTILINE)
+    end = heading.end() + following.start() if following else len(content)
+    return content[heading.start():end].rstrip() + "\n"
+
+
 if __name__ == "__main__":
-    version  = get_current_version()
+    version = get_current_version()
+    existing_notes = get_existing_release_notes(version)
+    if existing_notes:
+        with open("LATEST_RELEASE_NOTES.md", "w", encoding="utf-8") as f:
+            f.write(existing_notes)
+        print(f"Using existing changelog entry for v{version}.")
+        sys.exit(0)
     last_tag = get_last_tag()
 
     print(f"Generating changelog for v{version} since {last_tag or 'the beginning of history'}...")
