@@ -31,6 +31,25 @@
 SettingGui::SettingGui (MXTuneAudioProcessor& p)
     : _proc(p)
 {
+    setLookAndFeel(&_theme);
+    addAndMakeVisible(motionGroup);
+    addAndMakeVisible(driftLabel);
+    addAndMakeVisible(vibratoLabel);
+    addAndMakeVisible(driftSlider);
+    addAndMakeVisible(vibratoSlider);
+    motionGroup.setBounds(8, 112, 584, 96);
+    driftLabel.setBounds(20, 136, 152, 24);
+    vibratoLabel.setBounds(20, 168, 152, 24);
+    driftSlider.setBounds(184, 136, 384, 24);
+    vibratoSlider.setBounds(184, 168, 384, 24);
+    for (auto* slider : {&driftSlider, &vibratoSlider})
+    {
+        slider->setRange(0.0, 1.0, 0.01);
+        slider->setSliderStyle(Slider::LinearBar);
+        slider->setTextBoxStyle(Slider::TextBoxRight, false, 56, 24);
+    }
+    driftSlider.setValue(_proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_DRIFT_CORRECTION), dontSendNotification);
+    vibratoSlider.setValue(_proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_VIBRATO_PRESERVATION), dontSendNotification);
     //[Constructor_pre] You can add your own custom stuff here..
     //[/Constructor_pre]
 
@@ -46,7 +65,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     label9->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label9->setJustificationType (Justification::centredLeft);
     label9->setEditable (false, false, false);
-    label9->setColour (TextEditor::textColourId, Colours::black);
+    label9->setColour (Label::textColourId, mxtune_ui::colours::text);
     label9->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label9->setBounds (16, 32, 56, 24);
@@ -57,7 +76,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     label10->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label10->setJustificationType (Justification::centredLeft);
     label10->setEditable (false, false, false);
-    label10->setColour (TextEditor::textColourId, Colours::black);
+    label10->setColour (Label::textColourId, mxtune_ui::colours::text);
     label10->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label10->setBounds (16, 64, 56, 24);
@@ -104,7 +123,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     label2->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label2->setJustificationType (Justification::centredLeft);
     label2->setEditable (false, false, false);
-    label2->setColour (TextEditor::textColourId, Colours::black);
+    label2->setColour (Label::textColourId, mxtune_ui::colours::text);
     label2->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label2->setBounds (208, 32, 64, 24);
@@ -124,7 +143,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     label3->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label3->setJustificationType (Justification::centredLeft);
     label3->setEditable (false, false, false);
-    label3->setColour (TextEditor::textColourId, Colours::black);
+    label3->setColour (Label::textColourId, mxtune_ui::colours::text);
     label3->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label3->setBounds (208, 64, 64, 24);
@@ -135,7 +154,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     label4->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label4->setJustificationType (Justification::centredLeft);
     label4->setEditable (false, false, false);
-    label4->setColour (TextEditor::textColourId, Colours::black);
+    label4->setColour (Label::textColourId, mxtune_ui::colours::text);
     label4->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label4->setBounds (352, 32, 48, 24);
@@ -155,7 +174,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     label5->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label5->setJustificationType (Justification::centredLeft);
     label5->setEditable (false, false, false);
-    label5->setColour (TextEditor::textColourId, Colours::black);
+    label5->setColour (Label::textColourId, mxtune_ui::colours::text);
     label5->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label5->setBounds (352, 64, 48, 24);
@@ -173,13 +192,13 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
                                                TRANS("misc")));
     addAndMakeVisible (groupComponent2.get());
 
-    groupComponent2->setBounds (8, 112, 584, 232);
+    groupComponent2->setBounds (8, 216, 584, 232);
 
     textButtonApply.reset (new TextButton ("Apply"));
     addAndMakeVisible (textButtonApply.get());
     textButtonApply->addListener (this);
 
-    textButtonApply->setBounds (16, 352, 568, 40);
+    textButtonApply->setBounds (16, 456, 568, 40);
 
     textEditorMisc.reset (new TextEditor ("new text editor"));
     addAndMakeVisible (textEditorMisc.get());
@@ -191,7 +210,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     textEditorMisc->setPopupMenuEnabled (true);
     textEditorMisc->setText (String());
 
-    textEditorMisc->setBounds (16, 128, 568, 208);
+    textEditorMisc->setBounds (16, 232, 568, 208);
 
     label6.reset (new Label ("VThresh",
                              TRANS("VThresh:")));
@@ -199,7 +218,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     label6->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label6->setJustificationType (Justification::centredLeft);
     label6->setEditable (false, false, false);
-    label6->setColour (TextEditor::textColourId, Colours::black);
+    label6->setColour (Label::textColourId, mxtune_ui::colours::text);
     label6->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label6->setBounds (480, 32, 56, 24);
@@ -217,7 +236,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
     //[UserPreSize]
     //[/UserPreSize]
 
-    setSize (600, 400);
+    setSize (600, 504);
 
 
     //[Constructor] You can add your own custom stuff here..
@@ -238,6 +257,7 @@ SettingGui::SettingGui (MXTuneAudioProcessor& p)
 
 SettingGui::~SettingGui()
 {
+    setLookAndFeel(nullptr);
     //[Destructor_pre]. You can add your own custom destruction code here..
     //[/Destructor_pre]
 
@@ -271,7 +291,7 @@ void SettingGui::paint (Graphics& g)
     //[UserPrePaint] Add your own custom painting code here..
     //[/UserPrePaint]
 
-    g.fillAll (Colour (0xff323e44));
+    g.fillAll (mxtune_ui::colours::background);
 
     //[UserPaint] Add your own custom painting code here..
     //[/UserPaint]
@@ -360,6 +380,8 @@ void SettingGui::buttonClicked (Button* buttonThatWasClicked)
         _proc.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_DET_GATE, -sliderGate->getValue());
 
         _proc.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_VTHRESH, sliderVThresh->getValue());
+        _proc.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_DRIFT_CORRECTION, driftSlider.getValue());
+        _proc.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_VIBRATO_PRESERVATION, vibratoSlider.getValue());
 
         _proc.set_misc_param(textEditorMisc->getText().toStdString());
         _proc.report_latency_samples();

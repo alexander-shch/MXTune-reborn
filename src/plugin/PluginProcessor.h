@@ -5,8 +5,12 @@
 #include <JuceHeader.h>
 #include "mx_tune.h"
 #include "PluginParameter.h"
+#include "OfflineAnalysis.h"
 
 class MXTuneAudioProcessor  : public AudioProcessor, public AudioProcessorParameter::Listener
+#if JucePlugin_Enable_ARA
+                            , public juce::AudioProcessorARAExtension
+#endif
 {
 public:
     
@@ -43,6 +47,8 @@ public:
         PARAMETER_ID_DET_GATE,
         PARAMETER_ID_DET_MIN_FREQ,
         PARAMETER_ID_DET_MAX_FREQ,
+        PARAMETER_ID_DRIFT_CORRECTION,
+        PARAMETER_ID_VIBRATO_PRESERVATION,
         PARAMETER_ID_NUM,
     };
     
@@ -115,6 +121,10 @@ public:
     std::string get_misc_param() { return _misc_param; }
     void set_misc_param(const std::string& misc_param);
     void report_latency_samples() { _report_latency_samples(); }
+    bool apply_clip_analysis(const clip_analysis& analysis, float start);
+#if JucePlugin_Enable_ARA
+    bool import_ara_selection();
+#endif
     
 private:
     void _create_mxtune(std::uint32_t sample_rate);
@@ -186,6 +196,8 @@ private:
         {"detector gate", 60, false, 200., 10., 100., NULL},
         {"detector min freq", 70, false, 3000., 20., 2000., NULL},
         {"detector max freq", 800., false, 3000., 20., 2000., NULL},
+        {"Drift Correction", 0., false, 1., 0., 1., NULL},
+        {"Vibrato Preservation", 0., false, 1., 0., 1., NULL},
         /* name def is_boolean scale min max parameter */
     };
     

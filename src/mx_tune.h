@@ -18,6 +18,7 @@
 
 #ifndef __AUTOTALENT2_H__
 #define __AUTOTALENT2_H__
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -27,6 +28,9 @@
 #include "pitch_detector.h"
 #include "pitch_shifter.h"
 #include "auto_tune.h"
+#include "voiced_correction.h"
+#include "pitch_motion.h"
+#include "vocal_analysis.h"
 #include "manual_tune.h"
 #include "midi_msg.h"
 #include "delay.h"
@@ -102,11 +106,13 @@ public:
     void set_at_smooth(float smooth);
     void set_at_amount(float amount);
     void set_at_scwarp(int scwarp);
+    void set_drift_correction(float value) { _drift_correction.store(value, std::memory_order_relaxed); }
+    void set_vibrato_preservation(float value) { _vibrato_preservation.store(value, std::memory_order_relaxed); }
     
     float get_latency() { return _shifter->get_latency() + _delay.get_delay(); }
-    float get_inpitch() { return _inpitch; }
+    float get_inpitch() const { return _inpitch.load(std::memory_order_relaxed); }
     
-    float get_conf() { return _conf; }
+    float get_conf() const { return _conf.load(std::memory_order_relaxed); }
     float get_conf_shift_thresh() { return _conf_shift_thresh; }
     void set_conf_shift_thresh(float thresh);
     void set_conf_detect_thresh(float thresh);
@@ -130,6 +136,11 @@ public:
     
     std::list<std::pair<manual_tune::pitch_node, float> > get_outpitch(float time_begin, float time_end);
     
+    // Detection only. Use a separate instance for offline scans. Tracking must
+    // be enabled to store the contour in the manual tune.
+    void scan(const float* in, std::int32_t n, float timestamp = 0.0f);
+    const std::vector<double>& get_scan_transients() const { return _scan_transients; }
+    void set_scan_transients(const std::vector<double>& times);
     void run(float *in, float *out, std::int32_t n, float timestamp = 0.0);
     // Both channels follow the left pitch, or the right when the left is silent.
     void run_stereo(float* left_in, float* left_out, float* right_in, float* right_out,
@@ -141,6 +152,7 @@ public:
     std::list<midi_msg_node> output_midi_from_note(std::int32_t n, float timestamp);
     
 private:
+    bool _detect_pitch(float sample, float time_end, float& pitch, float& confidence);
     void _set_detector(std::uint32_t detector_type);
     void _set_shifter(std::uint32_t shifter_type);
     std::vector<std::string> _string_split(std::string str, const std::string& key);
@@ -164,8 +176,16 @@ private:
     std::string _misc;
     std::uint32_t _sample_rate;
     std::uint32_t _noverlap;
-    float _inpitch;
-    float _conf;
+    std::atomic<float> _inpitch;
+    std::atomic<float> _conf;
+    voiced_correction _voiced_correction;
+    pitch_motion _pitch_motion;
+    vocal_analysis::transient_detector _scan_transient_detector;
+    std::vector<double> _scan_transients;
+    double _scan_next_time = -1.0;
+    std::atomic<float> _drift_correction {0.0f};
+    std::atomic<float> _vibrato_preservation {0.0f};
+    std::uint32_t _samples_since_pitch = 0;
     float _conf_detect_thresh;
     float _conf_shift_thresh;
     float _det_min_freq;

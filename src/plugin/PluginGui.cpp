@@ -32,6 +32,17 @@
 PluginGui::PluginGui (MXTuneAudioProcessor& p)
     : AudioProcessorEditor(p), _proc(p)
 {
+    setLookAndFeel(&_theme);
+    addAndMakeVisible(_import_button);
+    _import_button.setTooltip("Analyze an audio file at the playhead. Replaces pitch data in that range and turns Track off.");
+    _import_button.onClick = [this] { _import_audio(); };
+#if JucePlugin_Enable_ARA
+    if (_proc.isEditorView())
+    {
+        _import_button.setButtonText("ARA selection");
+        _import_button.setTooltip("Import the first selected ARA region at its playback position.");
+    }
+#endif
     //[Constructor_pre] You can add your own custom stuff here..
     //[/Constructor_pre]
 
@@ -253,7 +264,7 @@ PluginGui::PluginGui (MXTuneAudioProcessor& p)
     label4->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label4->setJustificationType (Justification::centredLeft);
     label4->setEditable (false, false, false);
-    label4->setColour (TextEditor::textColourId, Colours::black);
+    label4->setColour (Label::textColourId, mxtune_ui::colours::text);
     label4->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label4->setBounds (272, 24, 80, 24);
@@ -264,7 +275,7 @@ PluginGui::PluginGui (MXTuneAudioProcessor& p)
     label5->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label5->setJustificationType (Justification::centredLeft);
     label5->setEditable (false, false, false);
-    label5->setColour (TextEditor::textColourId, Colours::black);
+    label5->setColour (Label::textColourId, mxtune_ui::colours::text);
     label5->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label5->setBounds (360, 24, 80, 24);
@@ -275,7 +286,7 @@ PluginGui::PluginGui (MXTuneAudioProcessor& p)
     label6->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label6->setJustificationType (Justification::centredLeft);
     label6->setEditable (false, false, false);
-    label6->setColour (TextEditor::textColourId, Colours::black);
+    label6->setColour (Label::textColourId, mxtune_ui::colours::text);
     label6->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label6->setBounds (456, 24, 64, 24);
@@ -302,7 +313,7 @@ PluginGui::PluginGui (MXTuneAudioProcessor& p)
     label7->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label7->setJustificationType (Justification::centredLeft);
     label7->setEditable (false, false, false);
-    label7->setColour (TextEditor::textColourId, Colours::black);
+    label7->setColour (Label::textColourId, mxtune_ui::colours::text);
     label7->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label7->setBounds (16, 56, 56, 24);
@@ -322,7 +333,7 @@ PluginGui::PluginGui (MXTuneAudioProcessor& p)
     label8->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label8->setJustificationType (Justification::centredLeft);
     label8->setEditable (false, false, false);
-    label8->setColour (TextEditor::textColourId, Colours::black);
+    label8->setColour (Label::textColourId, mxtune_ui::colours::text);
     label8->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label8->setBounds (128, 56, 56, 24);
@@ -358,7 +369,7 @@ PluginGui::PluginGui (MXTuneAudioProcessor& p)
     label3->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label3->setJustificationType (Justification::centredLeft);
     label3->setEditable (false, false, false);
-    label3->setColour (TextEditor::textColourId, Colours::black);
+    label3->setColour (Label::textColourId, mxtune_ui::colours::text);
     label3->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label3->setBounds (16, 432, 56, 24);
@@ -378,7 +389,7 @@ PluginGui::PluginGui (MXTuneAudioProcessor& p)
     label11->setFont (Font (15.00f, Font::plain).withTypefaceStyle ("Regular"));
     label11->setJustificationType (Justification::centredLeft);
     label11->setEditable (false, false, false);
-    label11->setColour (TextEditor::textColourId, Colours::black);
+    label11->setColour (Label::textColourId, mxtune_ui::colours::text);
     label11->setColour (TextEditor::backgroundColourId, Colour (0x00000000));
 
     label11->setBounds (16, 464, 56, 24);
@@ -447,6 +458,10 @@ PluginGui::PluginGui (MXTuneAudioProcessor& p)
 
 PluginGui::~PluginGui()
 {
+    if (_analysis_cancel) _analysis_cancel->store(true);
+    _analysis_pool.removeAllJobs(true, -1);
+    _analysis_chooser.reset();
+    setLookAndFeel(nullptr);
     //[Destructor_pre]. You can add your own custom destruction code here..
     //[/Destructor_pre]
 
@@ -510,16 +525,16 @@ void PluginGui::paint (Graphics& g)
     _update_gui_parameter();
     //[/UserPrePaint]
 
-    g.fillAll (Colour (0xff323e44));
+    g.fillAll (mxtune_ui::colours::background);
 
     {
         int x = 152, y = 112, width = getWidth() - 164, height = getHeight() - 128;
-        Colour fillColour = Colour (0x04000000);
+        Colour fillColour = mxtune_ui::colours::surface;
         //[UserPaintCustomArguments] Customize the painting arguments here..
         _draw_x = x + 24;
         _draw_y = y;
         _draw_w = width - 24 - 16; // Leave space for vertical scroll bar
-        _draw_h = height - 16;     // Leave space for horizontal scroll bar
+        _draw_h = height - 40;     // Leave space for horizontal scroll bar
         //[/UserPaintCustomArguments]
         g.setColour (fillColour);
         g.fillRect (x, y, width, height);
@@ -530,15 +545,26 @@ void PluginGui::paint (Graphics& g)
     {
         g.setOpacity(1.0);
         const char *node_name[12] = {"A", "Bb", "B", "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab"};
+        g.setFont(Font(11.0f));
+        const float rowHeight = (_draw_h - _margin) / (_pitch_up - _pitch_down);
+        for (int i = _pitch_down; i <= _pitch_up; i++)
+        {
+            const int note = (i + 12 * 8) % 12;
+            const bool accidental = note == 1 || note == 4 || note == 6 || note == 9 || note == 11;
+            const float y = _pitch_to_y(i);
+            g.setColour(accidental ? mxtune_ui::colours::accidental : mxtune_ui::colours::surface);
+            g.fillRect(static_cast<float>(_draw_x), y - rowHeight * 0.5f,
+                       static_cast<float>(_draw_w), rowHeight);
+        }
         for (int i = _pitch_down; i <= _pitch_up; i++)
         {
             if (_notes[(unsigned)(i + 12 * 8) % 12] > 0)
             {
-                g.setColour (juce::Colours::white);
+                g.setColour (mxtune_ui::colours::text);
             }
             else
             {
-                g.setColour (juce::Colours::grey);
+                g.setColour (mxtune_ui::colours::muted);
             }
 
             float y = round(_pitch_to_y(i)) + 0.5;
@@ -553,7 +579,8 @@ void PluginGui::paint (Graphics& g)
             {
                 g.drawText(node_name[(unsigned)(i + 12 * 8) % 12], _draw_x - 24, y - 12, 24, 24, juce::Justification::centred, true);
             }
-            g.drawLine(_draw_x, y, _draw_x + _draw_w, y, 0.7);
+            g.setColour(mxtune_ui::colours::border);
+            g.drawLine(_draw_x, y, _draw_x + _draw_w, y, 0.7f);
 
         }
     }
@@ -580,7 +607,7 @@ void PluginGui::paint (Graphics& g)
         float y2 = _pitch_to_y(_pitch_down);
         if (x > _draw_x && x < _draw_x + _draw_w)
         {
-            g.setColour (juce::Colours::red);
+            g.setColour (mxtune_ui::colours::accent);
             g.drawLine(x, y1, x, y2, 1);
         }
     }
@@ -604,8 +631,8 @@ void PluginGui::paint (Graphics& g)
             float x = _time_to_x(t);
             if (x > _draw_x && x < _draw_x + _draw_w)
             {
-                g.setColour(juce::Colours::white);
-                g.drawLine(x, y1, x, y2, 0.1);
+                g.setColour(mxtune_ui::colours::border);
+                g.drawLine(x, y1, x, y2, 1.0f);
             }
         }
     }
@@ -626,7 +653,7 @@ void PluginGui::paint (Graphics& g)
 
         if (x1 > x0)
         {
-            g.setColour(juce::Colours::red);
+            g.setColour(mxtune_ui::colours::accent);
             g.setOpacity(0.7f);
             g.fillRoundedRectangle(x0, y_center - half_h, x1 - x0, half_h * 2.f, 3.f);
 
@@ -647,7 +674,7 @@ void PluginGui::paint (Graphics& g)
         float row_h = (_draw_h - _margin) / (float)(_pitch_up - _pitch_down);
         float half_h = row_h * 0.45f;
 
-        g.setColour(juce::Colours::orange);
+        g.setColour(mxtune_ui::colours::note);
         g.setOpacity(0.5f);
         for (auto& i : list)
         {
@@ -696,8 +723,8 @@ void PluginGui::paint (Graphics& g)
 
 
         //g.setColour (juce::Colours::red);
-        g.setColour (getLookAndFeel().findColour (Slider::thumbColourId));
-        g.strokePath (pitch_path, PathStrokeType (2.0f));
+        g.setColour (mxtune_ui::colours::input);
+        g.strokePath (pitch_path, PathStrokeType (1.5f));
     }
 
     // draw outpitch line
@@ -731,10 +758,36 @@ void PluginGui::paint (Graphics& g)
             }
         }
 
-        g.setColour (juce::Colours::green);
+        g.setColour (mxtune_ui::colours::output);
         g.strokePath (pitch_path, PathStrokeType (1.5f));
     }
 
+    // Status stays below the scroll bar at every editor size.
+    g.setOpacity(1.0f);
+    const auto status = juce::Rectangle<int>(144, getHeight() - 28, getWidth() - 148, 24);
+    g.setColour(mxtune_ui::colours::surface);
+    g.fillRect(status);
+    g.setColour(mxtune_ui::colours::muted);
+    g.setFont(Font(11.0f));
+    auto* engine = _proc.get_mt_tune().get();
+    const float pitch = engine->get_inpitch();
+    juce::String pitchText("Pitch: --");
+    if (engine->get_conf() >= engine->get_conf_shift_thresh() && std::isfinite(pitch))
+    {
+        const int midi = juce::roundToInt(pitch + 69.0f);
+        const char* names[] = {"C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"};
+        if (midi >= 0 && midi <= 127)
+            pitchText = "Last pitch: " + juce::String(names[midi % 12]) + juce::String(midi / 12 - 1)
+                + "  " + juce::String((pitch + 69.0f - midi) * 100.0f, 1) + " cents";
+    }
+    g.drawText(pitchText, status.reduced(8, 0), juce::Justification::centredLeft);
+    if (_selection_vibrato.rate_hz > 0.0f)
+        g.drawText("Vibrato: " + juce::String(_selection_vibrato.rate_hz, 1) + " Hz  "
+                   + juce::String(_selection_vibrato.depth_semitones * 100.0f, 0) + " cents",
+                   status.reduced(8, 0), juce::Justification::centred);
+    g.drawText("Time: " + juce::String(_cur_time, 2) + " s   View: "
+               + juce::String(_time_right - _time_left, 2) + " s",
+               status.reduced(8, 0), juce::Justification::centredRight);
     //[/UserPaint]
 }
 
@@ -748,8 +801,8 @@ void PluginGui::resized()
     int h = getHeight();
 
     // Graph background groups — expand to fill available space
-    groupComponent6->setBounds(144, 96, w - 148, h - 100);
-    groupComponent5->setBounds(144, 96, w - 148, h - 100);
+    groupComponent6->setBounds(144, 96, w - 148, h - 128);
+    groupComponent5->setBounds(144, 96, w - 148, h - 128);
 
     // Right-anchored top-bar controls (preserve original right margins from 860px window)
     groupComponent4->setBounds(248, 8, w - 252, 88);
@@ -769,13 +822,14 @@ void PluginGui::resized()
     sliderMinLen->setBounds(80, g3y + 24, 48, 24);
     label11->setBounds(16, g3y + 56, 56, 24);
     sliderMaxInterval->setBounds(80, g3y + 56, 48, 24);
-    textButtonSetting->setBounds(24, g3y + 104, 104, 40);
+    textButtonSetting->setBounds(24, g3y + 100, 104, 36);
+    _import_button.setBounds(24, g3y + 140, 104, 32);
 
     // Position scroll bars
     int graphX = 144;
     int graphY = 96;
     int graphWidth = w - 148;
-    int graphHeight = h - 100;
+    int graphHeight = h - 128;
 
     // Horizontal scroll bar at bottom of graph area
     if (horizontalScrollBar)
@@ -1147,7 +1201,7 @@ void PluginGui::buttonClicked (Button* buttonThatWasClicked)
     {
         //[UserButtonCode_textButtonSetting] -- add your button handler code here..
         SettingGui component(_proc);
-        (void)juce::DialogWindow::showModalDialog("Setiing", &component, 0, juce::Colours::whitesmoke, false, false, false);
+        (void)juce::DialogWindow::showModalDialog("Settings", &component, 0, mxtune_ui::colours::background, false, false, false);
         //[/UserButtonCode_textButtonSetting]
     }
     else if (buttonThatWasClicked == textButtonUndoNote.get())
@@ -1274,6 +1328,7 @@ void PluginGui::mouseDown (const MouseEvent& e)
             sliderAmount->setValue(_proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_DEF_AMOUNT));
         }
 
+        _update_selection_analysis();
         repaint();
     }
 
@@ -1425,6 +1480,7 @@ void PluginGui::mouseUp (const MouseEvent& e)
         }
         repaint();
     }
+    _update_selection_analysis();
     //[/UserCode_mouseUp]
 }
 
@@ -1634,6 +1690,77 @@ void PluginGui::modifierKeysChanged (const ModifierKeys& modifiers)
 
 
 //[MiscUserCode] You can add your own definitions of your custom methods or any other code here...
+void PluginGui::_import_audio()
+{
+#if JucePlugin_Enable_ARA
+    if (_proc.isEditorView())
+    {
+        if (!_proc.import_ara_selection())
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                "ARA selection", "Select an analyzed mono or stereo region within the 10-minute timeline.");
+        repaint();
+        return;
+    }
+#endif
+    if (_analysis_pending) return;
+    _analysis_chooser = std::make_unique<juce::FileChooser>("Analyze audio at playhead", juce::File(), "*");
+    juce::Component::SafePointer<PluginGui> safe(this);
+    _analysis_chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe](const juce::FileChooser& chooser)
+        {
+            if (!safe) return;
+            const auto file = chooser.getResult();
+            if (!file.existsAsFile()) return;
+            const float start = static_cast<float>(safe->_proc.get_cur_time());
+            safe->_analysis_pending = true;
+            safe->_import_button.setEnabled(false);
+            safe->_import_button.setButtonText("Analyzing...");
+            auto cancel = std::make_shared<std::atomic<bool>>(false);
+            safe->_analysis_cancel = cancel;
+            safe->_analysis_pool.addJob(std::function<void()>([safe, file, start, cancel]
+            {
+                std::string error;
+                clip_analysis result;
+                try { result = analyze_audio_file(file, *cancel, error); }
+                catch (const std::exception& e) { error = e.what(); }
+                catch (...) { error = "Audio analysis failed."; }
+                if (cancel->load()) return;
+                juce::MessageManager::callAsync([safe, start, result = std::move(result), error]
+                {
+                    if (!safe) return;
+                    safe->_analysis_pending = false;
+                    safe->_import_button.setEnabled(true);
+                    safe->_import_button.setButtonText("Import audio");
+                    if (!error.empty() || !safe->_proc.apply_clip_analysis(result, start))
+                    {
+                        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                            "Audio analysis", error.empty() ? "The clip does not fit within the 10-minute timeline." : juce::String(error));
+                        return;
+                    }
+                    safe->repaint();
+                });
+            }));
+        });
+}
+
+void PluginGui::_update_selection_analysis()
+{
+    _selection_vibrato = {};
+    if (!_cur_node) return;
+    const float begin = std::max(0.0f, _cur_node->time_start);
+    const float end = std::min(_cur_node->time_end, begin + 30.0f);
+    if (!std::isfinite(begin) || !std::isfinite(end) || end <= begin) return;
+    std::vector<vocal_analysis::pitch_frame> frames;
+    auto& manual = _proc.get_manual_tune();
+    for (int i = 0; i < static_cast<int>((end - begin) * 100.0f); ++i)
+    {
+        const float time = begin + i * 0.01f;
+        const auto node = manual.get_inpitch(time);
+        frames.push_back({time, node.pitch, node.conf});
+    }
+    _selection_vibrato = vocal_analysis::estimate_vibrato(frames);
+}
+
 void PluginGui::timerCallback()
 {
     repaint();

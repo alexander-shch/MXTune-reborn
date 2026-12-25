@@ -1,79 +1,67 @@
 # MXTune
 
-[![Build and Release](https://github.com/alexander-shch/MXTune-reborn/actions/workflows/release.yml/badge.svg)](https://github.com/alexander-shch/MXTune-reborn/actions/workflows/release.yml)
+MXTune is an open-source VST3 and Audio Unit pitch correction plugin. It supports
+real-time scale correction, MIDI-driven notes, and a graphical pitch editor.
 
-An open-source auto-tune / pitch correction audio plugin (VST3/AU) with real-time pitch detection and correction to a user-defined musical scale or MIDI-driven note mapping.
+## Install
 
-## Table of Contents
+Download the platform archive from the [latest release](https://github.com/alexander-shch/MXTune-reborn/releases/latest).
 
-- [Download](#download)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Building from Source](./docs/BUILDING.md)
-- [Roadmap](https://github.com/users/alexander-shch/projects/7)
-- [Developer Notes](./docs/DEVELOPER_NOTES.md)
-- [Troubleshooting](./docs/TROUBLESHOOTING.md)
-- [Changelog](./CHANGELOG.md)
-- [Credits](#credits)
-
----
-
-## Download
-
-> Stable releases for macOS, Windows, and Linux are published on each version tag push.
-
-| Platform | Download |
+| Platform | Install |
 |---|---|
-| macOS | [Latest release](https://github.com/alexander-shch/MXTune-reborn/releases/latest) |
-| Windows | [Latest release](https://github.com/alexander-shch/MXTune-reborn/releases/latest) |
-| Linux | [Latest release](https://github.com/alexander-shch/MXTune-reborn/releases/latest) |
+| Windows | Move `MXTune.vst3` to `C:\Program Files\Common Files\VST3\`. |
+| macOS | Move `MXTune.vst3` to `/Library/Audio/Plug-Ins/VST3/` and `MXTune.component` to `/Library/Audio/Plug-Ins/Components/`. |
+| Linux | Move `MXTune.vst3` to `~/.vst3/` or your host's VST3 directory. |
 
-All releases: [github.com/alexander-shch/MXTune-reborn/releases](https://github.com/alexander-shch/MXTune-reborn/releases)
+Rescan plugins in your DAW. See [Troubleshooting](docs/TROUBLESHOOTING.md) for
+runtime dependencies and scan failures.
 
----
+## Use
 
-## Installation
+1. Insert MXTune on a vocal track and choose the key and scale.
+2. Enable Auto Pitch for real-time correction. Adjust Amount and Smooth to taste.
+3. Enable Track and play the audio to display its pitch contour.
+4. Use Snap Key to create editable notes, or drag in the pitch grid to add them.
 
-### macOS
-Extract the `.zip`:
-- **VST3**: move `mx_tune-*.vst3` to `/Library/Audio/Plug-Ins/VST3/`
-- **AU**: move `mx_tune-*.component` to `/Library/Audio/Plug-Ins/Components/`
+Settings includes detector and shifter selection, reference tuning, and the
+**Drift Correction** and **Vibrato Preservation** controls. Both new controls
+default to zero to preserve the previous correction behavior. Select a note
+to see an estimated vibrato rate and depth when enough voiced data is available.
 
-Rescan plugins in your DAW.
+**Import audio** analyzes a mono or stereo file in the background and places its
+contour at the playhead position captured when the file is selected. It replaces
+pitch data in that range and turns Track off. The source audio on the DAW track
+must be aligned with the imported file. Use Snap Key to create editable notes.
+The current editor timeline supports up to ten minutes.
 
-### Windows
-Extract the `.zip`, move the `.vst3` folder to `C:\Program Files\Common Files\VST3\`.
-
-### Linux
-Extract the `.zip`, move the `.vst3` folder to `~/.vst3/` or `/usr/lib/vst3/`.
-
----
-
-## Usage
-
-### Hotkeys
+### Navigation
 
 | Input | Action |
-|:------|:-------|
-| `alt + mouse wheel` | Zoom X |
-| `ctrl + mouse wheel` | Zoom Y |
-| `mouse wheel` or `W / S` | Move Y |
-| `shift + mouse wheel` or `A / D` | Move X |
-| `left button drag` | Add note |
-| `right button` | Delete note |
+|---|---|
+| Alt + mouse wheel | Zoom time |
+| Ctrl + mouse wheel | Zoom pitch |
+| Mouse wheel or W / S | Move vertically |
+| Shift + mouse wheel or A / D | Move horizontally |
+| Left drag | Add or edit a note |
+| Right click | Delete a note |
 
----
+## Development
 
-## Roadmap
+- [Build and test](docs/BUILDING.md)
+- [Architecture and release notes](docs/DEVELOPER_NOTES.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Quality roadmap](docs/QUALITY_ROADMAP.md)
+- [Experimental ARA integration and validation](docs/ARA_VALIDATION.md)
+- [Changelog](CHANGELOG.md)
 
-The next major milestone is **ARA (Audio Random Access)** support, enabling full-clip pitch analysis without requiring the host to play audio through the plugin. This will be the foundation for vibrato control, syllable time-stretching, and multi-instance pitch grid overlays.
-
-For the full execution plan, phase breakdown, and testing strategy, see the **[project board](https://github.com/users/alexander-shch/projects/7)**.
-
----
+The [project board](https://github.com/users/alexander-shch/projects/7) tracks
+broader project work. The repository roadmap records implementation status and
+remaining validation.
 
 ## Credits
 
-- **Original author:** [Liu An Lin (liuanlin-mx)](https://github.com/liuanlin-mx/MXTune) — core pitch detection and correction algorithm, based on Tom Baran's [Autotalent](http://web.mit.edu/tbaran/www/autotalent.html) and [TalentedHack](http://code.google.com/p/talentledhack/)
-- **macOS build structure:** [Hammond95](https://github.com/Hammond95/MXTune) — macOS CMake setup, Projucer integration, and macOS 15+ compatibility patch
-- JUCE is licensed under the GPL v3 or a commercial license. See [juce.com](https://juce.com) for more details.
+The core algorithm derives from [Liu An Lin's MXTune](https://github.com/liuanlin-mx/MXTune),
+[Autotalent](http://web.mit.edu/tbaran/www/autotalent.html), and TalentedHack.
+The macOS build structure builds on work by [Hammond95](https://github.com/Hammond95).
+JUCE is available under GPLv3 or a commercial license. See [JUCE](https://juce.com)
+for its licensing terms.
