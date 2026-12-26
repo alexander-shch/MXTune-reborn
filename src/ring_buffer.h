@@ -18,10 +18,17 @@
 
 #ifndef __RING_BUFFER_H__
 #define __RING_BUFFER_H__
+#include <algorithm>
 
 struct ring_buffer
 {
 public:
+    inline void clear()
+    {
+        std::fill_n(_buf_i, _buf_size, 0.0f);
+        _idx = 0;
+    }
+
     explicit ring_buffer(unsigned int sample_rate);
     ~ring_buffer();
     

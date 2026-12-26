@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <algorithm>
 #include "pitch_shifter_talent.h"
 
 #define PI (float)3.14159265358979323846
@@ -55,6 +56,17 @@ pitch_shifter_talent::~pitch_shifter_talent()
 {
     free(_frag);
     free(_hann_window);
+}
+
+void pitch_shifter_talent::reset()
+{
+    _o_buffer.clear();
+    _i_buffer.clear();
+    std::fill_n(_frag, _o_buffer.get_buf_size(), 0.0f);
+    _phasein = _phaseout = 0.0f;
+    _inphinc = _outphinc = 0.0f;
+    _phincfact = 1.0f;
+    _fragsize = 0;
 }
 
 void pitch_shifter_talent::update_shifter_variables(float inpitch, float outpitch)

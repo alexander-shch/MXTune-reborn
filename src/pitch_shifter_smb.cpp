@@ -21,6 +21,7 @@
 #include <math.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "pitch_shifter_smb.h"
 
@@ -40,6 +41,17 @@ pitch_shifter_smb::pitch_shifter_smb(std::uint32_t sample_rate)
 
 pitch_shifter_smb::~pitch_shifter_smb()
 {
+}
+
+void pitch_shifter_smb::reset()
+{
+    // The state contains only numeric arrays and scalars. Clear in place so
+    // switching algorithms cannot replay audio from a previous selection.
+    std::memset(_state.get(), 0, sizeof(*_state));
+    std::fill_n(_in, 512, 0.0f);
+    std::fill_n(_out, 512, 0.0f);
+    _in_idx = _out_idx = 0;
+    _pitch_shift = 1.0f;
 }
 
 void pitch_shifter_smb::update_shifter_variables(float inpitch, float outpitch)

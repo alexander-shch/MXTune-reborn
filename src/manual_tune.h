@@ -19,6 +19,7 @@
 #ifndef __MANUAL_TUNE_H__
 #define __MANUAL_TUNE_H__
 #include <cstdint>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <map>
@@ -161,7 +162,7 @@ private:
     std::uint32_t _max_len;
     std::uint32_t _len;
     float _min_time;
-    float _conf_thresh;
+    std::atomic<float> _conf_thresh;
     bool _enable_history;
     
     undo_redo<std::list<tune_node> > _history;
