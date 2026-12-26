@@ -13,13 +13,14 @@ Implemented
 - Regression tests cover detector rates, shifters, bypass, state, and correction.
 - Drift Correction and Vibrato Preservation are independent, opt-in controls.
   Both default to zero and are appended to the host parameter list.
+- Parameter changes are handed to the audio thread at block boundaries.
+  Detector and shifter instances are prepared outside processing.
 
 Still needed
 
-- Resolve [issue #5](https://github.com/alexander-shch/MXTune-reborn/issues/5)
-  before claiming real-time parameter safety. Remove the blocking parameter
-  callback mutex, synchronize DSP ownership with processing, and test concurrent
-  automation, including detector and shifter changes.
+- Continue the concurrency audit beyond the parameter handoff, including editor
+  timeline mutations, state restoration, and ARA. See
+  [developer notes](DEVELOPER_NOTES.md#threading-limitations).
 - Measure latency, CPU use, artifacts, and pitch error on licensed vocal material.
 - Compare sustained vowels, consonants, breath sounds, and large shifts through
   level-matched, randomized listening tests.

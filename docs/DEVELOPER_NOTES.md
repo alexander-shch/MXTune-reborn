@@ -39,18 +39,43 @@ runs in a worker and applies results with processing suspended.
 
 ## Threading limitations
 
-The host may call `parameterValueChanged()` on the audio thread. It currently
-takes `_mtx` and updates the DSP engine directly, while `processBlock()` reads
-the engine without that mutex. Concurrent automation can therefore race with
-processing, and the callback can block. Algorithm changes can also allocate
-or destroy DSP objects. This remains open in [issue #5](https://github.com/alexander-shch/MXTune-reborn/issues/5).
+The host may call `parameterValueChanged()` on the audio thread. It publishes
+an atomic bit mask and never touches the DSP. The processing thread consumes
+the latest parameter values at the next block boundary. Detector and shifter
+instances are prepared during initialization or sample-rate changes, then
+reused when automation selects a different algorithm. This increases startup
+work and memory use. Shifter buffers are cleared on selection, and detector
+confidence is suppressed while the new input fills the analysis window.
+FFTW planning and destruction are serialized across instances during setup.
+Latency notifications are delivered by a message-thread
+timer. Headless hosts without a message manager receive them at preparation.
 
-When changing this code, keep parameter publication nonblocking and apply DSP
-changes under a consistent ownership scheme. Prepare expensive algorithm changes
-off the audio thread and test concurrent automation and processing. The editor,
-manual timeline, state restoration, and ARA paths also need a separate audit
-before claiming the entire plugin is thread-safe. Suspending processing alone
-does not establish that an already running callback has completed.
+SoundTouch settings are prepared on the control thread and installed at a
+block boundary. Retired objects are destroyed on the control thread. The
+control-only mutex protects the settings string and is never taken by audio
+processing. Keep expensive allocation and host notifications off the audio path.
+
+The editor, manual timeline, state restoration, and ARA paths still need a
+separate concurrency audit before claiming the entire plugin is thread-safe.
+Suspending processing alone does not establish that an already running callback
+has completed. [Issue #5](https://github.com/alexander-shch/MXTune-reborn/issues/5)
+tracks the parameter callback and DSP handoff.
+
+### ThreadSanitizer check
+
+On Linux with a ThreadSanitizer-capable C++ compiler, run the focused DSP and
+handoff check from the repository root.
+
+```sh
+c++ -std=c++17 -O1 -g -fsanitize=thread -pthread -Isrc tests/parameter_handoff_tsan.cpp src/auto_tune.cpp -o build/parameter-handoff-tsan
+TSAN_OPTIONS=halt_on_error=1 ./build/parameter-handoff-tsan
+```
+
+For a positive control, compile the same command with
+`-DMXTUNE_TEST_UNSAFE_BASELINE`. This intentionally reproduces the original
+concurrent setter/read race and should report a ThreadSanitizer data race.
+The focused check covers the DSP handoff, while the plugin regression suite
+also exercises concurrent automation and algorithm selection.
 
 ## Continuous integration
 

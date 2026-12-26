@@ -2,6 +2,8 @@
 #include "PluginGui.h"
 #include "ARAIntegration.h"
 #include <list>
+#include <cstdlib>
+#include <algorithm>
 
 
 
@@ -45,10 +47,17 @@ MXTuneAudioProcessor::MXTuneAudioProcessor()
                     "midi.export=0\n";
                     
     _create_mxtune(_sample_rate);
+    // Host latency notifications may take locks. Deliver them on the message
+    // thread rather than from automation or the audio callback.
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        startTimerHz(20);
 }
 
 MXTuneAudioProcessor::~MXTuneAudioProcessor()
 {
+    stopTimer();
+    delete _pending_misc.exchange(nullptr);
+    _reclaim_retired_misc();
     for (std::uint32_t i = 0; i < PARAMETER_ID_NUM; i++)
         _parameters[i].parameter->removeListener(this);
 }
@@ -120,10 +129,20 @@ void MXTuneAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
 {
     if (_mx_tune && _sample_rate != (std::uint32_t)sampleRate)
     {
+        delete _pending_misc.exchange(nullptr);
+        _reclaim_retired_misc();
         _sample_rate = (std::uint32_t)sampleRate;
+        _mx_tune->set_misc_param(get_misc_param());
         _mx_tune->set_sample_rate(_sample_rate);
-        _report_latency_samples();
+        {
+            const std::lock_guard<std::mutex> lock(_misc_mutex);
+            _mx_tune->set_output_delay(_requested_delay);
+        }
+        _request_latency_samples();
     }
+    _apply_pending_misc();
+    _apply_pending_parameters();
+    _report_latency_samples();
 #if JucePlugin_Enable_ARA
     prepareToPlayForARA(sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision());
 #endif
@@ -163,6 +182,8 @@ bool MXTuneAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) c
 void MXTuneAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midiMessages)
 {
     ScopedNoDenormals noDenormals;
+    _apply_pending_misc();
+    _apply_pending_parameters();
     auto totalNumInputChannels  = getTotalNumInputChannels();
     auto totalNumOutputChannels = getTotalNumOutputChannels();
     
@@ -170,10 +191,9 @@ void MXTuneAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
     for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
         buffer.clear (i, 0, buffer.getNumSamples());
 
-    if (_is_bypassed)
+    if (_is_bypassed.exchange(false, std::memory_order_relaxed))
     {
-        _is_bypassed = false;
-        _report_latency_samples();
+        _request_latency_samples();
     }
 
 #if JucePlugin_Enable_ARA
@@ -220,10 +240,11 @@ void MXTuneAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
 
 void MXTuneAudioProcessor::processBlockBypassed (AudioBuffer<float>& buffer, MidiBuffer& midiMessages)
 {
-    if (!_is_bypassed)
+    _apply_pending_misc();
+    _apply_pending_parameters();
+    if (!_is_bypassed.exchange(true, std::memory_order_relaxed))
     {
-        _is_bypassed = true;
-        _report_latency_samples();
+        _request_latency_samples();
     }
 #if JucePlugin_Enable_ARA
     if (isBoundToARA())
@@ -291,6 +312,18 @@ bool MXTuneAudioProcessor::apply_clip_analysis(const clip_analysis& analysis, fl
     set_parameter(PARAMETER_ID_ENABLE_TRACK, 0.0f);
     suspendProcessing(wasSuspended);
     return true;
+}
+
+void MXTuneAudioProcessor::snap_key(float minLength, float maxInterval, float attack, float release, float amount)
+{
+    // The editor can snap while transport is stopped, before a block consumes
+    // pending automation. Use the current host scale for this editor action.
+    std::int32_t notes[12];
+    for (int i = 0; i < 12; ++i)
+        notes[i] = get_parameter(PARAMETER_ID_A + i) > 0.0f ? 1 : -1;
+    const auto& transients = _mx_tune->get_scan_transients();
+    _mx_tune->get_manual_tune().snap_key(notes, minLength, maxInterval, attack, release, amount,
+                                       transients.empty() ? nullptr : &transients);
 }
 
 void MXTuneAudioProcessor::getStateInformation (MemoryBlock& destData)
@@ -371,7 +404,8 @@ void MXTuneAudioProcessor::getStateInformation (MemoryBlock& destData)
     }
 
     // misc_param
-    root.setProperty("misc", String(_misc_param.c_str(), _misc_param.length()), nullptr);
+    const auto misc = get_misc_param();
+    root.setProperty("misc", String(misc.c_str(), misc.length()), nullptr);
 
     MemoryOutputStream stream(destData, false);
     root.writeToStream(stream);
@@ -514,10 +548,7 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
             {
                 return;
             }
-            _misc_param = misc.toString().toStdString();
-            _mx_tune->set_misc_param(_misc_param);
-            _apply_misc_param();
-            _report_latency_samples();
+            set_misc_param(misc.toString().toStdString());
         }
     }
     else
@@ -606,10 +637,7 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
         // misc_param
         if (root.hasProperty("misc"))
         {
-            _misc_param = root.getProperty("misc").toString().toStdString();
-            _mx_tune->set_misc_param(_misc_param);
-            _apply_misc_param();
-            _report_latency_samples();
+            set_misc_param(root.getProperty("misc").toString().toStdString());
         }
     }
     
@@ -617,133 +645,74 @@ void MXTuneAudioProcessor::setStateInformation (const void* data, int sizeInByte
 }
 
 
-void MXTuneAudioProcessor::parameterValueChanged (int parameterIndex, float newValue)
+void MXTuneAudioProcessor::parameterValueChanged(int index, float)
 {
-    if (parameterIndex < 0 || parameterIndex >= PARAMETER_ID_NUM)
-        return;
-    std::lock_guard<std::mutex> l(_mtx);
-    // DSP handlers use the original scaled units.
-    newValue = _parameters[parameterIndex].parameter->fromNormalized(newValue) / _parameters[parameterIndex].scale;
-
-    if (parameterIndex >= PARAMETER_ID_A && parameterIndex <= PARAMETER_ID_Ab)
-    {
-        _notes[parameterIndex - PARAMETER_ID_A] = (newValue > 0)? 1: -1;
-        if (_mx_tune)
-        {
-            _mx_tune->set_at_note(_notes);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_AT_AMOUNT)
-    {
-        _at_amount = newValue;
-        if (_mx_tune)
-        {
-            _mx_tune->set_at_amount(newValue);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_AT_SMOOTH)
-    {
-        _at_smooth = newValue;
-        if (_mx_tune)
-        {
-            _mx_tune->set_at_smooth(newValue);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_ENABLE_AUTOTUNE)
-    {
-        _is_enable_at = newValue > 0.;
-        if (_mx_tune)
-        {
-            _mx_tune->enable_auto_tune(_is_enable_at);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_ENABLE_TRACK)
-    {
-        _is_enable_track = newValue > 0.;
-        if (_mx_tune)
-        {
-            _mx_tune->enable_track(_is_enable_track);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_DET_ALG)
-    {
-        _det_alg = round(newValue * _parameters[parameterIndex].scale);
-        if (_mx_tune)
-        {
-            _mx_tune->set_detector(_det_alg);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_SFT_ALG)
-    {
-        _sft_alg = round(newValue * _parameters[parameterIndex].scale);
-        if (_mx_tune)
-        {
-            _mx_tune->set_shifter(_sft_alg);
-            _report_latency_samples();
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_VTHRESH)
-    {
-        _conf_thresh = newValue * _parameters[parameterIndex].scale;
-        if (_mx_tune)
-        {
-            _mx_tune->set_conf_shift_thresh(_conf_thresh);
-            _mx_tune->set_conf_detect_thresh((_conf_thresh > 0.2)? (_conf_thresh - 0.2): 0.1);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_AFREQ)
-    {
-        _afreq = newValue * _parameters[parameterIndex].scale;
-        if (_mx_tune)
-        {
-            _mx_tune->set_aref(_afreq);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_DET_GATE)
-    {
-        _det_gate = newValue * _parameters[parameterIndex].scale;
-        if (_mx_tune)
-        {
-            _mx_tune->set_detect_gate(-_det_gate);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_DET_MIN_FREQ)
-    {
-        _det_min_freq = newValue * _parameters[parameterIndex].scale;
-        if (_mx_tune)
-        {
-            _mx_tune->set_detect_freq_range(_det_min_freq, _det_max_freq);
-        }
-    }
-    else if (parameterIndex == PARAMETER_ID_DRIFT_CORRECTION)
-    {
-        if (_mx_tune) _mx_tune->set_drift_correction(newValue);
-    }
-    else if (parameterIndex == PARAMETER_ID_VIBRATO_PRESERVATION)
-    {
-        if (_mx_tune) _mx_tune->set_vibrato_preservation(newValue);
-    }
-    else if (parameterIndex == PARAMETER_ID_DET_MAX_FREQ)
-    {
-        _det_max_freq = newValue * _parameters[parameterIndex].scale;
-        if (_mx_tune)
-        {
-            _mx_tune->set_detect_freq_range(_det_min_freq, _det_max_freq);
-        }
-    }
-    
-    if (!_gesture_is_starting)
-    {
-        _parameter_update_id++;
-    }
-    
+    if (index < 0 || index >= PARAMETER_ID_NUM) return;
+    // The parameter itself stores the latest normalized value atomically.
+    // Publish only a bit here, even when called from the host audio thread.
+    _pending_parameters.publish(static_cast<unsigned>(index));
+    _parameter_update_id.fetch_add(1, std::memory_order_relaxed);
 }
 
-void MXTuneAudioProcessor::parameterGestureChanged (int parameterIndex, bool gestureIsStarting)
+void MXTuneAudioProcessor::parameterGestureChanged(int, bool)
 {
-    _gesture_is_starting = gestureIsStarting;
 }
 
+void MXTuneAudioProcessor::_apply_pending_parameters()
+{
+    const auto pending = _pending_parameters.take();
+    if (!pending || !_mx_tune) return;
+    auto changed = [pending](int id) { return (pending & (std::uint64_t{1} << id)) != 0; };
+
+    bool notesChanged = false;
+    for (int i = 0; i < 12; ++i)
+        if (changed(PARAMETER_ID_A + i)) notesChanged = true;
+    if (notesChanged)
+    {
+        for (int i = 0; i < 12; ++i)
+            _notes[i] = get_parameter(PARAMETER_ID_A + i) > 0.0f ? 1 : -1;
+        _mx_tune->set_at_note(_notes);
+    }
+    if (changed(PARAMETER_ID_AT_AMOUNT))
+        _mx_tune->set_at_amount(_at_amount = get_parameter(PARAMETER_ID_AT_AMOUNT));
+    if (changed(PARAMETER_ID_AT_SMOOTH))
+        _mx_tune->set_at_smooth(_at_smooth = get_parameter(PARAMETER_ID_AT_SMOOTH));
+    if (changed(PARAMETER_ID_ENABLE_AUTOTUNE))
+        _mx_tune->enable_auto_tune(_is_enable_at = get_parameter(PARAMETER_ID_ENABLE_AUTOTUNE) > 0.0f);
+    if (changed(PARAMETER_ID_ENABLE_TRACK))
+        _mx_tune->enable_track(_is_enable_track = get_parameter(PARAMETER_ID_ENABLE_TRACK) > 0.0f);
+    if (changed(PARAMETER_ID_DET_ALG))
+    {
+        _det_alg = static_cast<std::uint32_t>(std::lround(get_parameter(PARAMETER_ID_DET_ALG)));
+        _mx_tune->set_detector(_det_alg);
+    }
+    if (changed(PARAMETER_ID_SFT_ALG))
+    {
+        _sft_alg = static_cast<std::uint32_t>(std::lround(get_parameter(PARAMETER_ID_SFT_ALG)));
+        _mx_tune->set_shifter(_sft_alg);
+        _request_latency_samples();
+    }
+    if (changed(PARAMETER_ID_VTHRESH))
+    {
+        _conf_thresh = get_parameter(PARAMETER_ID_VTHRESH);
+        _mx_tune->set_conf_shift_thresh(_conf_thresh);
+        _mx_tune->set_conf_detect_thresh(_conf_thresh > 0.2f ? _conf_thresh - 0.2f : 0.1f);
+    }
+    if (changed(PARAMETER_ID_AFREQ))
+        _mx_tune->set_aref(_afreq = get_parameter(PARAMETER_ID_AFREQ));
+    if (changed(PARAMETER_ID_DET_GATE))
+        _mx_tune->set_detect_gate(-(_det_gate = get_parameter(PARAMETER_ID_DET_GATE)));
+    if (changed(PARAMETER_ID_DET_MIN_FREQ) || changed(PARAMETER_ID_DET_MAX_FREQ))
+    {
+        _det_min_freq = get_parameter(PARAMETER_ID_DET_MIN_FREQ);
+        _det_max_freq = get_parameter(PARAMETER_ID_DET_MAX_FREQ);
+        _mx_tune->set_detect_freq_range(_det_min_freq, _det_max_freq);
+    }
+    if (changed(PARAMETER_ID_DRIFT_CORRECTION))
+        _mx_tune->set_drift_correction(get_parameter(PARAMETER_ID_DRIFT_CORRECTION));
+    if (changed(PARAMETER_ID_VIBRATO_PRESERVATION))
+        _mx_tune->set_vibrato_preservation(get_parameter(PARAMETER_ID_VIBRATO_PRESERVATION));
+}
 
 float MXTuneAudioProcessor::get_parameter(std::uint32_t id)
 {
@@ -776,11 +745,54 @@ void MXTuneAudioProcessor::set_parameter(std::uint32_t id, float v)
 
 void MXTuneAudioProcessor::set_misc_param(const std::string& misc_param)
 {
+    const std::lock_guard<std::mutex> lock(_misc_mutex);
     _misc_param = misc_param;
-    if (_mx_tune)
+    _midi_record.store(_misc_param.find("midi.record=1") != std::string::npos, std::memory_order_relaxed);
+    _midi_export.store(_misc_param.find("midi.export=1") != std::string::npos, std::memory_order_relaxed);
+    // Build the replacement off the audio thread. Exchange transfers ownership
+    // of superseded updates back to this thread for destruction.
+    auto update = std::make_unique<misc_update>();
+    update->shifters = mx_tune::prepare_soundtouch_pair(_sample_rate.load(), _misc_param);
+    text_readline lines;
+    lines.load(_misc_param.c_str(), static_cast<std::uint32_t>(_misc_param.size()));
+    for (auto line = lines.read_line(); !line.empty(); line = lines.read_line())
     {
-        _mx_tune->set_misc_param(_misc_param);
-        _apply_misc_param();
+        const auto separator = line.find('=');
+        if (separator != std::string::npos && line.substr(0, separator) == "delay")
+        {
+            const long samples = std::strtol(line.c_str() + separator + 1, nullptr, 10);
+            _requested_delay = samples > 0 ? static_cast<std::uint32_t>(samples) : 0;
+        }
+    }
+    update->delay = _requested_delay;
+    _reclaim_retired_misc();
+    delete _pending_misc.exchange(update.release(), std::memory_order_acq_rel);
+}
+
+void MXTuneAudioProcessor::_apply_pending_misc()
+{
+    if (!_mx_tune) return;
+    if (auto* update = _pending_misc.exchange(nullptr, std::memory_order_acquire))
+    {
+        _mx_tune->replace_soundtouch_pair(update->shifters);
+        _mx_tune->set_output_delay(update->delay);
+        // Transfer ownership to the control thread without deleting on audio.
+        auto* head = _retired_misc.load(std::memory_order_relaxed);
+        do { update->next = head; }
+        while (!_retired_misc.compare_exchange_weak(head, update, std::memory_order_release,
+                                                   std::memory_order_relaxed));
+        _request_latency_samples();
+    }
+}
+
+void MXTuneAudioProcessor::_reclaim_retired_misc()
+{
+    auto* update = _retired_misc.exchange(nullptr, std::memory_order_acq_rel);
+    while (update)
+    {
+        auto* next = update->next;
+        delete update;
+        update = next;
     }
 }
 
@@ -804,21 +816,24 @@ void MXTuneAudioProcessor::_create_mxtune(std::uint32_t sample_rate)
         _mx_tune->set_detect_gate(-_det_gate);
         _mx_tune->set_detect_freq_range(_det_min_freq, _det_max_freq);
         _mx_tune->set_misc_param(_misc_param);
-        setLatencySamples(_mx_tune->get_latency());
+        _mx_tune->prepare_realtime_algorithms();
+        setLatencySamples(static_cast<int>(_mx_tune->get_latency()));
     }
 }
 
+void MXTuneAudioProcessor::_request_latency_samples()
+{
+    if (!_mx_tune) return;
+    const int latency = static_cast<int>(_mx_tune->get_latency());
+    _pending_latency.store(_is_bypassed.load(std::memory_order_relaxed) ? 0 : latency,
+                           std::memory_order_release);
+}
 
 void MXTuneAudioProcessor::_report_latency_samples()
 {
-    if (_is_bypassed)
-    {
-        setLatencySamples(0);
-    }
-    else
-    {
-        setLatencySamples(_mx_tune->get_latency());
-    }
+    _reclaim_retired_misc();
+    const int latency = _pending_latency.exchange(-1, std::memory_order_acquire);
+    if (latency >= 0) setLatencySamples(latency);
 }
 
 void MXTuneAudioProcessor::_record_midi_to_note(MidiBuffer& midiMessages, std::int32_t num_samples, float timestamp)
@@ -880,12 +895,6 @@ void MXTuneAudioProcessor::_output_midi_from_note(MidiBuffer& midiMessages, std:
     }
 }
 
-void MXTuneAudioProcessor::_apply_misc_param()
-{
-    _midi_record = _misc_param.find("midi.record=1") != _misc_param.npos;
-    _midi_export = _misc_param.find("midi.export=1") != _misc_param.npos;
-}
-    
 //==============================================================================
 AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {

@@ -125,8 +125,26 @@ mx_tune::~mx_tune()
 
 void mx_tune::set_detector(std::uint32_t detector_type)
 {
-    if (detector_type == _detector_type)
+    if (detector_type > DETECTOR_TYPE_YIN || detector_type == _detector_type)
     {
+        return;
+    }
+    if (_algorithms_prepared)
+    {
+        _detector = _prepared_detectors[detector_type];
+        _detector_type = detector_type;
+        _voiced_correction.reset();
+        _pitch_motion.reset();
+        _samples_since_pitch = 0;
+        // Prepared detectors retain their previous analysis window. Ignore it
+        // until fresh input has filled the window after a switch.
+        _detector_warmup_samples = 2 * ring_buffer::get_size_from_rate(_sample_rate);
+        _inpitch = 0.0f;
+        _conf = 0.0f;
+        _detector->set_vthresh(_conf_detect_thresh);
+        _detector->set_aref(_aref);
+        _detector->set_freq_range(_det_min_freq, _det_max_freq);
+        _detector->set_gate(_det_gate);
         return;
     }
     _set_detector(detector_type);
@@ -134,22 +152,90 @@ void mx_tune::set_detector(std::uint32_t detector_type)
 
 void mx_tune::set_shifter(std::uint32_t shifter_type)
 {
-    if (shifter_type == _shifter_type)
+    if (shifter_type > SHIFTER_TYPE_SMB || shifter_type == _shifter_type)
     {
         return;
     }
+    if (_algorithms_prepared)
+    {
+        _shifter = _prepared_shifters[shifter_type][0];
+        _shifter_right = _prepared_shifters[shifter_type][1];
+        _shifter->reset();
+        _shifter_right->reset();
+        _shifter_type = shifter_type;
+        _shifter->set_aref(_aref);
+        _shifter_right->set_aref(_aref);
+        _shifter->set_mix(_mix);
+        _shifter_right->set_mix(_mix);
+        _shifter->update_shifter_variables(get_inpitch(), get_inpitch());
+        _shifter_right->update_shifter_variables(get_inpitch(), get_inpitch());
+        return;
+    }
     _set_shifter(shifter_type);
+}
+
+void mx_tune::prepare_realtime_algorithms()
+{
+    if (_algorithms_prepared) return;
+    const auto detector = _detector_type;
+    const auto shifter = _shifter_type;
+    for (std::uint32_t i = 0; i < _prepared_detectors.size(); ++i)
+    {
+        if (i != _detector_type) _set_detector(i);
+        _prepared_detectors[i] = _detector;
+    }
+    for (std::uint32_t i = 0; i < _prepared_shifters.size(); ++i)
+    {
+        if (i != _shifter_type) _set_shifter(i);
+        _prepared_shifters[i] = {_shifter, _shifter_right};
+    }
+    _algorithms_prepared = true;
+    set_detector(detector);
+    set_shifter(shifter);
+}
+
+mx_tune::shifter_pair mx_tune::prepare_soundtouch_pair(std::uint32_t sample_rate, const std::string& misc)
+{
+    shifter_pair pair {std::make_shared<pitch_shifter_st>(sample_rate),
+                       std::make_shared<pitch_shifter_st>(sample_rate)};
+    text_readline lines;
+    lines.load(misc.c_str(), static_cast<std::uint32_t>(misc.size()));
+    for (auto line = lines.read_line(); !line.empty(); line = lines.read_line())
+    {
+        const auto separator = line.find('=');
+        if (separator == std::string::npos) continue;
+        const auto key = line.substr(0, separator);
+        const auto value = line.substr(separator + 1);
+        for (auto& shifter : pair) shifter->set_misc_param(key.c_str(), value.c_str());
+    }
+    return pair;
+}
+
+void mx_tune::replace_soundtouch_pair(shifter_pair& replacement) noexcept
+{
+    if (!_algorithms_prepared) return;
+    if (_shifter_type == SHIFTER_TYPE_SOUND_TOUCH)
+    {
+        _shifter = replacement[0];
+        _shifter_right = replacement[1];
+    }
+    _prepared_shifters[SHIFTER_TYPE_SOUND_TOUCH].swap(replacement);
 }
 
 void mx_tune::set_sample_rate(std::uint32_t sample_rate)
 {
     if (_sample_rate != sample_rate)
     {
+        const bool prepare = _algorithms_prepared;
+        _algorithms_prepared = false;
+        _prepared_detectors = {};
+        _prepared_shifters = {};
         _sample_rate = sample_rate;
         _scan_next_time = -1.0;
         _scan_transients.clear();
         _set_detector(_detector_type);
         _set_shifter(_shifter_type);
+        if (prepare) prepare_realtime_algorithms();
     }
 }
 
@@ -217,7 +303,7 @@ void mx_tune::set_at_scwarp(int scwarp)
 void mx_tune::set_conf_shift_thresh(float thresh)
 {
     _conf_shift_thresh = thresh;
-    _m_tune.set_vthresh(_conf_shift_thresh);
+    _m_tune.set_vthresh(thresh);
 }
 
 void mx_tune::set_conf_detect_thresh(float thresh)
@@ -311,8 +397,11 @@ std::list<std::pair<manual_tune::pitch_node, float> > mx_tune::get_outpitch(floa
 
 bool mx_tune::_detect_pitch(float sample, float time_end, float& pitch, float& confidence)
 {
+    const bool warming_up = _detector_warmup_samples > 0;
+    if (warming_up) --_detector_warmup_samples;
     if (!_detector->get_pitch(std::isfinite(sample) ? sample : 0.0f, pitch, confidence))
         return false;
+    if (warming_up) confidence = 0.0f;
 
     const bool valid = std::isfinite(pitch) && std::isfinite(confidence)
         && pitch >= -48.0f && pitch <= 39.0f;

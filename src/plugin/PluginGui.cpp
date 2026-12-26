@@ -1101,7 +1101,7 @@ void PluginGui::buttonClicked (Button* buttonThatWasClicked)
         float min_length = _proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_SNAP_MIN_LENGHT);
         float max_interval = _proc.get_parameter(MXTuneAudioProcessor::PARAMETER_ID_SNAP_MAX_INTERVAL);
 
-        _proc.get_mt_tune()->snap_key(min_length, max_interval, attack, release, amount);
+        _proc.snap_key(min_length, max_interval, attack, release, amount);
         //[/UserButtonCode_textButtonSnapKey]
     }
     else if (buttonThatWasClicked == textButtonClearPitch.get())

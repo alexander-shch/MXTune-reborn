@@ -18,10 +18,21 @@
 
 #include <math.h>
 #include <string.h>
+#include <mutex>
 #include "pitch_detector_talent.h"
 
 #define PI (float)3.14159265358979323846
 #define L2SC (float)3.32192809488736218171
+
+namespace {
+// FFTW execution is safe for independent plans. Planning and destruction
+// share FFTW global state and must be serialized across plugin instances.
+std::mutex& fftw_planner_mutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+}
 
 pitch_detector_talent::pitch_detector_talent(float sample_rate)
     : pitch_detector()
@@ -66,8 +77,11 @@ pitch_detector_talent::pitch_detector_talent(float sample_rate)
     _ffttime = (float *)fftwf_malloc(_buf_size * sizeof(float));
     _acwinv = (float *)fftwf_malloc(_buf_size * sizeof(float));
     _complex = (fftwf_complex *)fftwf_malloc(_corr_size * sizeof(fftwf_complex));
-    _forward_plan = fftwf_plan_dft_r2c_1d(_buf_size, _ffttime, _complex, FFTW_ESTIMATE);
-    _reverse_plan = fftwf_plan_dft_c2r_1d(_buf_size, _complex, _ffttime, FFTW_ESTIMATE);
+    {
+        const std::lock_guard<std::mutex> lock(fftw_planner_mutex());
+        _forward_plan = fftwf_plan_dft_r2c_1d(_buf_size, _ffttime, _complex, FFTW_ESTIMATE);
+        _reverse_plan = fftwf_plan_dft_c2r_1d(_buf_size, _complex, _ffttime, FFTW_ESTIMATE);
+    }
     
     
     // ---- Calculate autocorrelation of window ----
@@ -114,8 +128,11 @@ pitch_detector_talent::pitch_detector_talent(float sample_rate)
 
 pitch_detector_talent::~pitch_detector_talent()
 {
-    fftwf_destroy_plan(_forward_plan);
-    fftwf_destroy_plan(_reverse_plan);
+    {
+        const std::lock_guard<std::mutex> lock(fftw_planner_mutex());
+        fftwf_destroy_plan(_forward_plan);
+        fftwf_destroy_plan(_reverse_plan);
+    }
     fftwf_free(_complex);
     
     fftwf_free(_cbwindow);

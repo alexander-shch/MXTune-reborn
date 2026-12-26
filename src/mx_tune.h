@@ -19,6 +19,7 @@
 #ifndef __AUTOTALENT2_H__
 #define __AUTOTALENT2_H__
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -92,6 +93,19 @@ public:
 public:
     void set_detector(std::uint32_t detector_type);
     void set_shifter(std::uint32_t shifter_type);
+    std::uint32_t get_detector_type() const { return _detector_type; }
+    std::uint32_t get_shifter_type() const { return _shifter_type; }
+    // Call while processing is stopped. Subsequent algorithm selection reuses
+    // these instances without allocating or destroying DSP objects.
+    void prepare_realtime_algorithms();
+    using shifter_pair = std::array<std::shared_ptr<pitch_shifter>, 2>;
+    static shifter_pair prepare_soundtouch_pair(std::uint32_t sample_rate, const std::string& misc);
+    // The caller retains the old pair for destruction off the audio thread.
+    void replace_soundtouch_pair(shifter_pair& replacement) noexcept;
+    void set_output_delay(std::uint32_t samples)
+    {
+        if (_delay.get_delay() != samples) { _delay.set_delay(samples); _delay_right.set_delay(samples); }
+    }
     
     void set_sample_rate(std::uint32_t sample_rate);
     
@@ -113,7 +127,7 @@ public:
     float get_inpitch() const { return _inpitch.load(std::memory_order_relaxed); }
     
     float get_conf() const { return _conf.load(std::memory_order_relaxed); }
-    float get_conf_shift_thresh() { return _conf_shift_thresh; }
+    float get_conf_shift_thresh() const { return _conf_shift_thresh.load(std::memory_order_relaxed); }
     void set_conf_shift_thresh(float thresh);
     void set_conf_detect_thresh(float thresh);
     void set_detect_freq_range(float min_freq, float max_freq);
@@ -167,6 +181,9 @@ private:
     std::uint32_t _shifter_type;
     std::shared_ptr<pitch_shifter> _shifter;
     std::shared_ptr<pitch_shifter> _shifter_right;
+    std::array<std::shared_ptr<pitch_detector>, 3> _prepared_detectors;
+    std::array<std::array<std::shared_ptr<pitch_shifter>, 2>, 4> _prepared_shifters;
+    bool _algorithms_prepared = false;
     float _mix = 1.0f;
     
     delay _delay;
@@ -186,8 +203,9 @@ private:
     std::atomic<float> _drift_correction {0.0f};
     std::atomic<float> _vibrato_preservation {0.0f};
     std::uint32_t _samples_since_pitch = 0;
+    std::uint32_t _detector_warmup_samples = 0;
     float _conf_detect_thresh;
-    float _conf_shift_thresh;
+    std::atomic<float> _conf_shift_thresh;
     float _det_min_freq;
     float _det_max_freq;
     float _det_gate;

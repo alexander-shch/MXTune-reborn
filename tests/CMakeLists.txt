@@ -29,6 +29,7 @@ add_executable(mxtune_tests
     test_voiced_correction.cpp
     test_pitch_motion.cpp
     test_vocal_analysis.cpp
+    test_parameter_updates.cpp
     ${SRC_DIR}/midi_msg.cpp
     ${SRC_DIR}/delay.cpp
     ${SRC_DIR}/ring_buffer.cpp

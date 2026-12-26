@@ -1,13 +1,16 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <JuceHeader.h>
 #include "mx_tune.h"
 #include "PluginParameter.h"
 #include "OfflineAnalysis.h"
+#include "parameter_updates.h"
 
-class MXTuneAudioProcessor  : public AudioProcessor, public AudioProcessorParameter::Listener
+class MXTuneAudioProcessor  : public AudioProcessor, public AudioProcessorParameter::Listener,
+                              private juce::Timer
 #if JucePlugin_Enable_ARA
                             , public juce::AudioProcessorARAExtension
 #endif
@@ -118,31 +121,53 @@ public:
     float get_parameter(std::uint32_t id);
     void set_parameter(std::uint32_t id, float v);
     std::uint32_t get_parameters_update_id() { return _parameter_update_id; }
-    std::string get_misc_param() { return _misc_param; }
+    std::string get_misc_param() const
+    {
+        const std::lock_guard<std::mutex> lock(_misc_mutex);
+        return _misc_param;
+    }
     void set_misc_param(const std::string& misc_param);
     void report_latency_samples() { _report_latency_samples(); }
     bool apply_clip_analysis(const clip_analysis& analysis, float start);
+    void snap_key(float minLength, float maxInterval, float attack, float release, float amount);
 #if JucePlugin_Enable_ARA
     bool import_ara_selection();
 #endif
     
 private:
     void _create_mxtune(std::uint32_t sample_rate);
+    void _apply_pending_parameters();
+    void _apply_pending_misc();
+    void _reclaim_retired_misc();
+    void _request_latency_samples();
     void _report_latency_samples();
+    void timerCallback() override { _report_latency_samples(); }
     void _record_midi_to_note(MidiBuffer& midiMessages, std::int32_t num_samples, float timestamp);
     void _output_midi_from_note(MidiBuffer& midiMessages, std::int32_t num_samples, float timestamp);
-    void _apply_misc_param();
     
 private:
-    std::mutex _mtx;
+    // Parameter callbacks may run on any host thread. Only the audio thread
+    // consumes updates and mutates the prepared DSP while processing.
+    static_assert(PARAMETER_ID_NUM <= 64, "Parameter mask is too small");
+    parameter_updates _pending_parameters;
+    struct misc_update
+    {
+        mx_tune::shifter_pair shifters;
+        std::uint32_t delay = 0;
+        misc_update* next = nullptr;
+    };
+    static_assert(std::atomic<misc_update*>::is_always_lock_free, "Lock-free update pointers required");
+    std::atomic<misc_update*> _pending_misc {nullptr};
+    std::atomic<misc_update*> _retired_misc {nullptr};
+    std::atomic<int> _pending_latency {-1};
     std::unique_ptr<mx_tune> _mx_tune;
-    std::uint32_t _sample_rate = 44100;
+    std::atomic<std::uint32_t> _sample_rate {44100};
     double _cur_time = 0;
     double _bpm = 0;
     double _ppq_position = 0;
     std::int32_t _time_sig_denominator = 0;
     bool _is_playing = false;
-    bool _is_bypassed = false;
+    std::atomic<bool> _is_bypassed {false};
     
     std::int32_t _notes[12] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
@@ -157,8 +182,8 @@ private:
     float _det_gate = 60;
     float _det_min_freq = 70;
     float _det_max_freq = 800;
-    bool _midi_record = false;
-    bool _midi_export = false;
+    std::atomic<bool> _midi_record {false};
+    std::atomic<bool> _midi_export {false};
     
     /* name def is_boolean scale min max parameter */
     parameter_item _parameters[PARAMETER_ID_NUM] = {
@@ -202,8 +227,10 @@ private:
     };
     
     std::string _misc_param;
+    // Control-thread only. The audio callback never takes this mutex.
+    mutable std::mutex _misc_mutex;
+    std::uint32_t _requested_delay = 0;
     std::atomic<std::uint32_t> _parameter_update_id{0};
-    bool _gesture_is_starting = false;
     
     //==============================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MXTuneAudioProcessor)

@@ -56,6 +56,27 @@ jobs:
       - name: Run tests
         run: cd build-tests && ctest --output-on-failure
 
+      - name: Check parameter handoff with ThreadSanitizer
+        shell: bash
+        run: |
+          # GCC's sanitizer requires a compatible address-space layout.
+          if [ "$(sysctl -n vm.mmap_rnd_bits)" -gt 28 ]; then
+            sudo sysctl -w vm.mmap_rnd_bits=28
+          fi
+          mkdir -p build-tsan
+          flags=(-std=c++17 -O1 -g -fsanitize=thread -pthread -Isrc)
+          g++ "${flags[@]}" tests/parameter_handoff_tsan.cpp src/auto_tune.cpp -o build-tsan/handoff
+          TSAN_OPTIONS=halt_on_error=1 ./build-tsan/handoff
+          # Verify the check detects the original direct-write race.
+          g++ "${flags[@]}" -DMXTUNE_TEST_UNSAFE_BASELINE tests/parameter_handoff_tsan.cpp src/auto_tune.cpp -o build-tsan/baseline
+          set +e
+          TSAN_OPTIONS=halt_on_error=1 ./build-tsan/baseline > build-tsan/baseline.log 2>&1
+          status=$?
+          set -e
+          cat build-tsan/baseline.log
+          test "$status" -eq 66
+          grep -q 'WARNING: ThreadSanitizer: data race' build-tsan/baseline.log
+
   build:
     name: Build (${{ matrix.name }})
     strategy:

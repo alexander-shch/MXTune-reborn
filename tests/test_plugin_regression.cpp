@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -157,10 +159,151 @@ TEST_CASE("Stereo processing keeps channels independent and bypass is transparen
     juce::AudioBuffer<float> expected;
     expected.makeCopyOf(bypass);
     first.processBlockBypassed(bypass, midiA);
+    first.report_latency_samples(); // Host notifications are delivered off the audio thread.
     REQUIRE(first.getLatencySamples() == 0);
     for (int c = 0; c < 2; ++c)
         for (int i = 0; i < 64; ++i)
             REQUIRE(bypass.getSample(c, i) == expected.getSample(c, i));
+}
+
+TEST_CASE("Host parameter changes are applied at the next block boundary", "[plugin][threading][automation]")
+{
+    MXTuneAudioProcessor processor;
+    processor.prepareToPlay(48000, 128);
+    const auto oldDetector = processor.get_mt_tune()->get_detector_type();
+    const auto oldShifter = processor.get_mt_tune()->get_shifter_type();
+    const int nextDetector = (oldDetector + 1) % 3;
+    const int nextShifter = (oldShifter + 1) % 4;
+    processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_DET_ALG, static_cast<float>(nextDetector));
+    processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_SFT_ALG, static_cast<float>(nextShifter));
+    REQUIRE(processor.get_mt_tune()->get_detector_type() == oldDetector);
+    REQUIRE(processor.get_mt_tune()->get_shifter_type() == oldShifter);
+    juce::AudioBuffer<float> audio(2, 128);
+    audio.clear();
+    juce::MidiBuffer midi;
+    processor.processBlock(audio, midi);
+    REQUIRE(processor.get_mt_tune()->get_detector_type() == nextDetector);
+    REQUIRE(processor.get_mt_tune()->get_shifter_type() == nextShifter);
+}
+
+TEST_CASE("Concurrent automation and processing use prepared algorithms", "[plugin][threading][automation][stress]")
+{
+    MXTuneAudioProcessor processor;
+    processor.prepareToPlay(48000, 64);
+    std::atomic<bool> start {false}, invalid {false};
+    std::thread automation([&]
+    {
+        while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+        for (int i = 0; i < 2000; ++i)
+        {
+            processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_DET_ALG, static_cast<float>(i % 3));
+            processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_SFT_ALG, static_cast<float>(i % 4));
+            processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_AT_AMOUNT, (i % 100) / 100.0f);
+            processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_VTHRESH, (i % 10) / 10.0f);
+        }
+    });
+    juce::AudioBuffer<float> audio(2, 64);
+    juce::MidiBuffer midi;
+    start.store(true, std::memory_order_release);
+    for (int block = 0; block < 2000; ++block)
+    {
+        for (int i = 0; i < 64; ++i)
+        {
+            const float sample = 0.1f * std::sin(2 * pi * 220 * (block * 64 + i) / 48000);
+            audio.setSample(0, i, sample);
+            audio.setSample(1, i, sample);
+        }
+        processor.processBlock(audio, midi);
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 64; ++i)
+                if (!std::isfinite(audio.getSample(c, i))) invalid.store(true);
+    }
+    automation.join();
+    REQUIRE_FALSE(invalid.load());
+    audio.clear();
+    processor.processBlock(audio, midi);
+    REQUIRE(processor.get_mt_tune()->get_detector_type() == 1);
+    REQUIRE(processor.get_mt_tune()->get_shifter_type() == 3);
+}
+
+TEST_CASE("Misc settings are installed at block boundaries", "[plugin][threading][settings]")
+{
+    MXTuneAudioProcessor processor;
+    processor.prepareToPlay(48000, 128);
+    processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_SFT_ALG, 3.0f);
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    audio.clear();
+    processor.processBlock(audio, midi);
+    const auto original = processor.get_mt_tune()->get_latency();
+    processor.set_misc_param("delay=23\nst.sequence_ms=32\n");
+    REQUIRE(processor.get_mt_tune()->get_latency() == original);
+    processor.processBlock(audio, midi);
+    REQUIRE(processor.get_mt_tune()->get_latency() == Catch::Approx(original + 23));
+    processor.report_latency_samples();
+    processor.set_misc_param("delay=41\nst.sequence_ms=24\n");
+    processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_SFT_ALG, 1.0f);
+    processor.processBlock(audio, midi);
+    REQUIRE(processor.get_mt_tune()->get_shifter_type() == 1);
+    REQUIRE(std::isfinite(processor.get_mt_tune()->get_latency()));
+}
+
+TEST_CASE("Switching prepared algorithms does not replay old audio", "[plugin][engine][threading][automation]")
+{
+    constexpr int rate = 48000, count = 8192;
+    std::vector<float> input(count), output(count), silence(count, 0.0f);
+    for (int i = 0; i < count; ++i)
+        input[i] = 0.25f * std::sin(2 * pi * 220 * i / rate);
+    mx_tune engine(rate);
+    engine.prepare_realtime_algorithms();
+    for (int algorithm = 0; algorithm < 4; ++algorithm)
+    {
+        engine.set_shifter(algorithm);
+        engine.run(input.data(), output.data(), count);
+        engine.set_shifter((algorithm + 1) % 4);
+        engine.run(silence.data(), output.data(), count);
+        engine.set_shifter(algorithm);
+        engine.run(silence.data(), output.data(), count);
+        for (float sample : output) REQUIRE(std::abs(sample) < 0.00001f);
+    }
+    engine.set_detector(0);
+    engine.run(input.data(), output.data(), count);
+    engine.set_detector(1);
+    engine.run(silence.data(), output.data(), 4096);
+    engine.set_detector(0);
+    engine.run(silence.data(), output.data(), 4096);
+    REQUIRE(engine.get_conf() == 0.0f);
+}
+
+TEST_CASE("Consecutive settings updates retain delay without a message loop", "[plugin][threading][settings]")
+{
+    MXTuneAudioProcessor processor;
+    processor.prepareToPlay(48000, 128);
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    audio.clear();
+    const auto initial = processor.get_mt_tune()->get_latency();
+    processor.set_misc_param("delay=37\n");
+    processor.set_misc_param("st.sequence_ms=32\n");
+    processor.processBlock(audio, midi);
+    REQUIRE(processor.get_mt_tune()->get_latency() == Catch::Approx(initial + 37));
+    processor.set_misc_param("delay=53\n");
+    processor.processBlock(audio, midi);
+    REQUIRE(processor.get_mt_tune()->get_latency() == Catch::Approx(initial + 53));
+    processor.prepareToPlay(96000, 128);
+    REQUIRE(processor.get_mt_tune()->get_latency() >= 53);
+}
+
+TEST_CASE("Snapping while stopped uses the latest host scale", "[plugin][threading][editor]")
+{
+    MXTuneAudioProcessor processor;
+    for (int i = 0; i < 12; ++i)
+        processor.set_parameter(MXTuneAudioProcessor::PARAMETER_ID_A + i, i == 0 ? 1.0f : 0.0f);
+    processor.get_manual_tune().set_inpitch(0.1f, 0.5f, {2.1f, 0.99f});
+    processor.snap_key(0.05f, 0.02f, 0.0f, 0.0f, 1.0f);
+    auto note = processor.get_manual_tune().get_tune(0.3f);
+    REQUIRE(note != nullptr);
+    REQUIRE(note->pitch_start == Catch::Approx(0.0f).margin(0.1f));
 }
 
 TEST_CASE("Sample rate changes preserve MIDI event timing", "[plugin][engine][sample-rate]")
