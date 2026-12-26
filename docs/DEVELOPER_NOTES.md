@@ -37,12 +37,29 @@ The current manual tune storage uses a millisecond timeline with a ten-minute
 limit. Do not share a scan engine with the live audio thread. File analysis
 runs in a worker and applies results with processing suspended.
 
+## Threading limitations
+
+The host may call `parameterValueChanged()` on the audio thread. It currently
+takes `_mtx` and updates the DSP engine directly, while `processBlock()` reads
+the engine without that mutex. Concurrent automation can therefore race with
+processing, and the callback can block. Algorithm changes can also allocate
+or destroy DSP objects. This remains open in [issue #5](https://github.com/alexander-shch/MXTune-reborn/issues/5).
+
+When changing this code, keep parameter publication nonblocking and apply DSP
+changes under a consistent ownership scheme. Prepare expensive algorithm changes
+off the audio thread and test concurrent automation and processing. The editor,
+manual timeline, state restoration, and ARA paths also need a separate audit
+before claiming the entire plugin is thread-safe. Suspending processing alone
+does not establish that an already running callback has completed.
+
 ## Continuous integration
 
 The PR workflow builds and tests Linux, macOS, and Windows. The release workflow
 builds platform bundles from the selected tag or commit. Both cache JUCE,
 Catch2, and compiler outputs. macOS caches Homebrew downloads, while Windows
-caches vcpkg packages, binaries, and downloads. Cache visibility depends on the
+caches vcpkg packages, binaries, and downloads. Windows PR builds also cache
+the optional ARA SDK and verify the VST3 runtime DLLs. Release packaging verifies
+the Windows bundle before creating the archive. Cache visibility depends on the
 GitHub branch and cache eviction can require a cold build.
 
 ## Release procedure

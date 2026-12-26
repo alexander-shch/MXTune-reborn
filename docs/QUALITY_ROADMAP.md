@@ -16,6 +16,10 @@ Implemented
 
 Still needed
 
+- Resolve [issue #5](https://github.com/alexander-shch/MXTune-reborn/issues/5)
+  before claiming real-time parameter safety. Remove the blocking parameter
+  callback mutex, synchronize DSP ownership with processing, and test concurrent
+  automation, including detector and shifter changes.
 - Measure latency, CPU use, artifacts, and pitch error on licensed vocal material.
 - Compare sustained vowels, consonants, breath sounds, and large shifts through
   level-matched, randomized listening tests.
